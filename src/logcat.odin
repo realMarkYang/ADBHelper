@@ -12,7 +12,7 @@ record_time: time.Tick
 
 open_logs :: proc(hwnd: w.HWND) {
     if !show_log() {
-        w.MessageBoxW(hwnd, wide("Cannot open the logs folder."), wide("Android Test Tool"), w.MB_ICONERROR)
+        w.MessageBoxW(hwnd, wide("Cannot open the logs folder."), wide(APP_NAME), w.MB_ICONERROR)
     }
 }
 
@@ -23,6 +23,7 @@ show_log :: proc() -> bool {
     explorer := fmt.tprintf("%s\\explorer.exe", root)
     target := fmt.tprintf("\"%s\"", logs)
     if log_path != "" && os.is_file(log_path) {
+        // Explorer 的 /select, 参数让窗口打开父目录并选中该文件。文件已移走时沿用目录路径。
         target = fmt.tprintf("/select,\"%s\"", log_path)
     }
     line := fmt.tprintf("\"%s\" %s", explorer, target)
@@ -32,6 +33,7 @@ show_log :: proc() -> bool {
     if !w.CreateProcessW(wide(explorer), wide(line), nil, nil, false, 0, nil, nil, &si, &info) {
         return false
     }
+    // 这里不等待资源管理器退出。关闭句柄只释放本程序的引用，不会结束它的进程。
     w.CloseHandle(info.hThread)
     w.CloseHandle(info.hProcess)
     return true
@@ -45,54 +47,46 @@ request_log :: proc() {
     }
     for r in name {
         if !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_' || r == '.') {
-            set_text(status, "Invalid package. Refresh the list.")
+            show_status("Invalid package. Refresh the list.")
             return
         }
     }
     // 先查当前用户的 UID，成功后再建文件，避免包名错误留下空文件。
     task.lookup = strings.clone(name)
-    if !start(&task, adb_path, "-s", devices[selected].serial, "shell", "cmd", "package",
-              "list", "packages", "-U", "--user", "current", name) {
+    if !start_task(.Lookup, "shell", "cmd", "package","list", "packages", "-U", "--user", "current", name) {
         delete(task.lookup)
         task = {}
-        set_text(status, "Cannot check this package.")
+        show_status("Cannot check this package.")
         return
     }
-    set_text(status, "Checking package on device...")
+    show_status("Checking package on device...")
     update_controls()
 }
 
-finish_lookup :: proc(result: string) {
-    name := task.lookup
-    defer delete(name)
-    uid := ""
+finish_lookup :: proc(result: string) -> string {
+    defer delete(task.lookup)
+    if closing {return ""}
+    if task.stop || task.disconnected {
+        show_status("Package check stopped. Check the connection.")
+        return ""
+    }
+
+    // Android 按子串查询包名。只接受完全匹配的条目，避免录到另一个应用。
     if task.success && !task.overflow {
-        // Android's package list accepts substrings. Only accept an exact match.
-        expected := fmt.tprintf("package:%s", name)
+        expected := fmt.tprintf("package:%s", task.lookup)
         for line in strings.split_lines(result, context.temp_allocator) {
             fields := strings.fields(line, context.temp_allocator)
-            if len(fields) == 2 && fields[0] == expected && strings.has_prefix(fields[1], "uid:") {
-                uid = strings.clone(fields[1][4:], context.temp_allocator)
-                break
-            }
+            if len(fields) != 2 || fields[0] != expected {continue}
+            if !strings.has_prefix(fields[1], "uid:") || len(fields[1]) <= 4 {continue}
+            // result 引用 task.output，下一步重置 task 时会被覆盖。
+            return strings.clone(fields[1][4:], context.temp_allocator)
         }
     }
-    stopped := task.stop || disconnected
-    task = {}
-    disconnected = false
-    if closing {return}
-    if stopped {
-        set_text(status, "Package check stopped. Check the connection.")
-    } else if uid == "" {
-        set_text(status, "Package not found. Check the name and selected device.")
-    } else {
-        start_log(uid)
-    }
-    update_controls()
+    show_status("Package not found. Check the name and selected device.")
+    return ""
 }
 
-// threadtime,uid prints date, time, UID, PID and TID. Keep only complete
-// matching lines. The next read supplies the rest of the last line.
+// threadtime,uid 的前三列依次是日期、时间和 UID。末尾半行留给下一次读取。
 filter_log :: proc(data: []byte, uid: string) -> (matched, consumed: int) {
     for consumed < len(data) {
         end := strings.index_byte(string(data[consumed:]), '\n')
@@ -111,7 +105,7 @@ filter_log :: proc(data: []byte, uid: string) -> (matched, consumed: int) {
 
 start_log :: proc(uid: string) {
     if logs == "" || os.make_directory_all(logs) != nil {
-        set_text(status, "Cannot create the logs folder. Check folder permissions.")
+        show_status("Cannot create the logs folder. Check folder permissions.")
         return
     }
     device := devices[selected]
@@ -131,11 +125,14 @@ start_log :: proc(uid: string) {
                           year, int(month), day, hour, minute, second)
     for i in 0..<100 {
         path := fmt.tprintf("%s_%02d.txt", prefix, i)
+        // CREATE_NEW 保证同名文件不会被覆盖，遇到重名就尝试下一个序号。
+        // FILE_SHARE_READ 允许测试人员在录制期间打开日志查看。
         file := w.CreateFileW(wide(path), w.GENERIC_WRITE, w.FILE_SHARE_READ, nil, w.CREATE_NEW, w.FILE_ATTRIBUTE_NORMAL, nil)
         if file == w.INVALID_HANDLE_VALUE {
             if w.GetLastError() == w.ERROR_FILE_EXISTS {continue}
             break
         }
+        // start 成功后由工作线程负责刷盘和关闭。启动失败时仍由这里关闭句柄并删除空文件。
         task.file = file
         task.uid = strings.clone(uid)
         format := "threadtime,uid" if uid != "" else "threadtime"
@@ -144,7 +141,7 @@ start_log :: proc(uid: string) {
         // shell 表达式只使用上面的固定选项，不拼入用户输入的包名。
         command := fmt.tprintf("exec logcat -b %s -v %s -T $(date +%%s.%%N)", buffers, format)
         trace("log", "File=%s UID=%s", path, uid)
-        if !start(&task, adb_path, "-s", device.serial, "shell", command) {
+        if !start_task(.Record, "shell", command) {
             w.CloseHandle(file)
             os.remove(path)
             delete(task.uid)
@@ -155,14 +152,14 @@ start_log :: proc(uid: string) {
         log_path = strings.clone(path)
         set_text(folder_button, "Show in Explorer")
         set_text(record, "Stop Recording")
-        set_text(status, "Starting recording...")
+        show_status("Starting recording...")
         update_controls()
         return
     }
-    set_text(status, "Cannot create the log file. Check free space and permissions.")
+    show_status("Cannot create the log file. Check free space and permissions.")
 }
 
-show_duration :: proc() {
+show_recording_progress :: proc() {
     if !sync.atomic_load(&task.started) || sync.atomic_load(&task.stop) {return}
     if record_time == {} {record_time = time.tick_now()}
     seconds := int(time.tick_since(record_time)/time.Second)
@@ -182,7 +179,7 @@ finish_log :: proc() {
         message = "Could not start logging. Check the tools. Empty file"
     } else if task.write_error {
         message = "Write failed. Check free space. Partial log"
-    } else if disconnected || !task.stopped {
+    } else if task.disconnected || !task.stopped {
         message = "Connection lost or recording interrupted. Partial log"
     } else if filtered && !task.has_logs {
         message = "No matching logs. Run the app and try again. Empty file"
@@ -197,6 +194,5 @@ finish_log :: proc() {
         w.ShowWindow(saved_link, w.SW_SHOWNA)
         return
     }
-    set_text(status, fmt.tprintf("%s\n%s", message, log_path))
+    show_status(fmt.tprintf("%s\n%s", message, log_path))
 }
-

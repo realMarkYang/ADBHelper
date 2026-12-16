@@ -1,10 +1,14 @@
+<p align="center">
+  <img src="./ADBHelper.png" alt="ADBHelper" width="660">
+</p>
+
 # ADBHelper
 
 Windows x64 原生ADB快速安装工具，使用 Odin、Win32 和 ADB。推荐 Windows 10/11 x64。
 
 ## 使用
 
-运行 `build\release\AndroidTestTool.exe`。测试电脑无需安装 Odin 或 Android SDK。首次运行会把工具解包到当前用户目录。
+运行 `build\release\ADBHelper.exe`。测试电脑无需安装 Odin 或 Android SDK。首次运行会把工具解包到当前用户目录。
 
 1. 手机开启 USB 调试，使用支持数据传输的 USB 线连接，解锁并同意授权。Windows 可能需要设备厂商的 USB 驱动。
 2. 核对 Device 中的型号和序列号。列表约每两秒刷新一次，安装或录制时锁定目标。
@@ -21,12 +25,13 @@ Windows x64 原生ADB快速安装工具，使用 Odin、Win32 和 ADB。推荐 W
 
 | 命令 | 输出 |
 | --- | --- |
-| `odin run first -- debug` | `build\debug\AndroidTestTool.exe` |
-| `odin run first -- release` 或 `odin run first` | `build\release\AndroidTestTool.exe` |
-| `odin run first -- debug external` | `build\debug-external\AndroidTestTool.exe` |
-| `odin run first -- release external` | `build\release-external\AndroidTestTool.exe` |
+| `odin run .` | 编译并启动 Debug 版 |
+| `odin run . -- debug` | `build\debug\ADBHelper.exe` |
+| `odin run . -- release` | `build\release\ADBHelper.exe` |
+| `odin run . -- debug external` | `build\debug-external\ADBHelper.exe` |
+| `odin run . -- release external` | `build\release-external\ADBHelper.exe` |
 
-构建入口为 `first/first.odin`。默认编译内嵌 ADB 的 Release 版。
+构建入口为 `first.odin`。默认编译并启动内嵌 ADB 的 Debug 版，控制台显示运行日志。显式指定构建模式时只编译，不启动。应用源码在 `src/`，可用 `odin check src` 单独检查。
 
 Debug 控制台按电脑本地时间（HH:mm:ss.SSS）记录操作。观察 `[task]` 可追踪安装、包名查询和 logcat 命令，`[scan]` 是后台设备扫描。每次执行显示命令、退出码和耗时，设备列表仅在变化时打印。手机日志正文写入日志文件。分享控制台输出前请检查设备序列号、包名和本地路径。
 
