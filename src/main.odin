@@ -12,22 +12,29 @@ APP_VERSION :: "0.1.1.2"
 choosing_apk, closing: bool
 
 workers_idle :: proc() -> bool {
-    return task.worker == nil && scan.worker == nil && packages.worker == nil
+    return taps.command.worker == nil && video.phase == .Idle && capture.worker == nil && task.worker == nil && scan.worker == nil && packages.worker == nil
 }
 
 main :: proc() {
     trace("app", "Starting, embedded ADB=%t", embed_adb)
     defer trace("app", "Exited")
     hwnd := create_window()
-    if hwnd == nil {return}
+    if hwnd == nil do return
     // 子控件只借用 WM_SETFONT 传入的字体。等窗口销毁后，由创建字体的程序统一释放。
     defer w.DeleteObject(w.HGDIOBJ(font))
+    defer w.DeleteObject(w.HGDIOBJ(link_font))
     defer w.DeleteObject(w.HGDIOBJ(small))
     defer w.DeleteObject(w.HGDIOBJ(heading))
     defer w.DeleteObject(w.HGDIOBJ(symbols))
 
     local := os.get_env("LOCALAPPDATA", context.temp_allocator)
-    if local != "" {logs = fmt.aprintf("%s\\AndroidTestTool\\Logs", local)}
+    if local != "" {logs = fmt.aprintf("%s\\ADBHelper\\Logs", local)}
+    if local != "" {images = fmt.aprintf("%s\\ADBHelper\\Image", local)}
+    if local != "" {videos = fmt.aprintf("%s\\ADBHelper\\Video", local)}
+    defer delete(taps.serial)
+    defer delete(taps.state)
+    defer delete(videos)
+    defer delete(images)
     defer delete(logs)
     defer delete(log_path)
     defer delete(devices)
@@ -37,10 +44,9 @@ main :: proc() {
     defer delete(adb_path)
     trace("app", "ADB path: %s", adb_path)
     if adb_path == "" || !os.is_file(adb_path) {
-        set_text(connection, "Device tools missing. Ask for the complete build.")
-        show_status("Check the tool files and folder permissions, then restart.")
+        show_error("未找到 ADB，请检查工具文件和目录权限")
     } else if w.SetTimer(hwnd, 1, 100, nil) == 0 {
-        show_status("Could not start device checks. Restart the tool.")
+        show_error("无法启动设备检测，请重新启动程序")
     }
 
     w.ShowWindow(hwnd, w.SW_SHOW)
@@ -48,6 +54,8 @@ main :: proc() {
     for w.GetMessageW(&msg, nil, 0, 0) > 0 {
         free_all(context.temp_allocator)
         // 让系统先处理 Tab 焦点切换等导航键。已经消费的消息不能再次 Dispatch。
+        if msg.message == w.WM_LBUTTONDOWN {keyboard_focus = false}
+        if msg.message == w.WM_KEYDOWN {keyboard_focus = true}
         if w.IsDialogMessageW(hwnd, &msg) {continue}
         w.TranslateMessage(&msg)
         w.DispatchMessageW(&msg)
@@ -67,11 +75,11 @@ create_window :: proc() -> w.HWND {
         hIcon = w.LoadIconW(instance, cstring16(rawptr(icon_id))),
         hCursor = w.LoadCursorW(nil, cstring16(w._IDC_ARROW)),
     }
-    if w.RegisterClassW(&class) == 0 {return nil}
+    if w.RegisterClassW(&class) == 0 do return nil
     // WS_CLIPCHILDREN 让父窗口绘制背景时避开子控件，减少重绘时的覆盖和闪烁。
     style: u32 = w.WS_CAPTION | w.WS_SYSMENU | w.WS_MINIMIZEBOX | w.WS_CLIPCHILDREN
     hwnd := w.CreateWindowExW(0, title, title, style,w.CW_USEDEFAULT, w.CW_USEDEFAULT, 500, 360, nil, nil, instance, nil)
-    if hwnd == nil {return nil}
+    if hwnd == nil do return nil
     create_controls(hwnd, style)
     return hwnd
 }
@@ -86,6 +94,9 @@ wide :: proc(s: string) -> cstring16 {
 window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) -> w.LRESULT {
     context = runtime.default_context()
     switch msg {
+    case w.WM_DRAWITEM:
+        draw_button(cast(^Draw_Item)uintptr(lp))
+        return 1
     case w.WM_PAINT:
         // BeginPaint 取得裁剪到待更新区域的设备上下文（DC）。即使只画背景，
         // 也要配对 EndPaint 完成本次重绘，不能在这里自行释放 DC。
@@ -117,9 +128,12 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
         }
     case w.WM_TIMER:
         // 下拉列表展开时暂缓刷新，关闭时等待所有线程释放句柄。
-        if choosing_apk {return 0}
+        poll_video()
+        poll_taps()
+        if choosing_apk do return 0
         // 100 ms 定时器负责收取后台结果。设备扫描的实际间隔由 poll_devices 控制，
         // 不能在这里同步等待 adb，否则拖动窗口、按停止按钮都会卡住。
+        poll_capture()
         poll_packages()
         if closing || w.SendMessageW(device_picker, w.CB_GETDROPPEDSTATE, 0, 0) == 0 {
             poll_devices()
@@ -143,7 +157,10 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
         // 拦截默认的关窗行为。先禁止新操作并向线程发停止信号，保留定时器，
         // 直到最后一个线程退出、日志刷盘完成后再 DestroyWindow。
         closing = true
+        if taps.command.worker != nil {sync.atomic_store(&taps.command.stop, true)}
+        stop_video()
         w.EnableWindow(hwnd, false)
+        if capture.worker != nil {sync.atomic_store(&capture.stop, true)}
         if packages.worker != nil {sync.atomic_store(&packages.stop, true)}
         if scan.worker != nil {sync.atomic_store(&scan.stop, true)}
         if task.worker != nil {sync.atomic_store(&task.stop, true)}
@@ -165,19 +182,40 @@ handle_control :: proc(hwnd, source: w.HWND, notification: w.WPARAM) {
         if notification != w.CBN_SELCHANGE || task.kind != .Idle {return}
         reset_packages()
         selected = int(w.SendMessageW(device_picker, w.CB_GETCURSEL, 0, 0))
-        if selected >= 0 {trace("ui", "Selected %s", devices[selected].serial)}
+        
+        if selected >= 0 do trace("ui", "Selected %s", devices[selected].serial)
         update_controls()
 
     case package_picker:
-        if notification == w.CBN_DROPDOWN {query_packages()}
+        if refreshing_list do return
+        if notification == w.CBN_DROPDOWN do query_packages()
+        if notification == w.CBN_CLOSEUP do cancel_package_query()
+
+    case tap_box:
+        if notification == 0 && taps.known {request_taps(true)}
+    case retry_taps:
+        show_status("正在重新查询触点设置…")
+        request_taps(false)
+    case video_button:
+        if video.phase == .Recording {stop_video()} else {start_video()}
+
+    case video_folder:
+        if !show_folder(videos, "") {
+            show_error("无法打开视频目录，请检查路径和权限")
+        }
+
+    case capture_button:
+        if device_ready() && capture.worker == nil do take_screenshot()
+
+    case image_folder:
+        if !show_folder(images, "") do show_error("无法打开截图目录，请检查路径和权限")
 
     case folder_button:
         open_logs(hwnd)
-
     case browse:
         if task.kind == .Install {
             sync.atomic_store(&task.stop, true)
-            show_status("Cancelling... Check the phone for the final result.")
+            show_status("正在取消，请在手机上确认安装结果")
         } else if task.kind == .Idle && device_ready() {
             choose_apk(hwnd)
         }
@@ -186,7 +224,7 @@ handle_control :: proc(hwnd, source: w.HWND, notification: w.WPARAM) {
     case record:
         if task.kind == .Record {
             sync.atomic_store(&task.stop, true)
-            show_status("Stopping recording...")
+            show_status("正在停止日志采集…")
             update_controls()
         } else if task.kind == .Idle && device_ready() {
             request_log()

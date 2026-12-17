@@ -5,9 +5,16 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 
-package_hint :: "Package filter"
+package_hint :: "展开列表可筛选前台应用"
 packages: Command
 packages_started: time.Tick
+refreshing_list, query_pending: bool
+
+cancel_package_query :: proc() {
+    query_pending = false
+    if packages.worker != nil {sync.atomic_store(&packages.stop, true)}
+    set_text(filter_hint, package_hint)
+}
 
 add_package :: proc(name: string) {
     // CB_ADDSTRING 同步复制文本，返回后控件不依赖临时 UTF-16 缓冲区。
@@ -16,15 +23,14 @@ add_package :: proc(name: string) {
 
 reset_packages :: proc() {
     // 切换设备后丢弃旧查询，即使工作线程已经返回也不能复用它的结果。
-    if packages.worker != nil {sync.atomic_store(&packages.stop, true)}
+    cancel_package_query()
     w.SendMessageW(package_picker, w.CB_RESETCONTENT, 0, 0)
-    add_package("All packages")
+    add_package("全部应用")
     w.SendMessageW(package_picker, w.CB_SETCURSEL, 0, 0)
-    set_text(filter_hint, package_hint)
 }
 
 selected_package :: proc() -> string {
-    // 索引 0 固定为 All packages。CB_ERR 为 -1，表示当前没有选择。
+    // 索引 0 固定为 全部应用。CB_ERR 为 -1，表示当前没有选择。
     if w.SendMessageW(package_picker, w.CB_GETCURSEL, 0, 0) <= 0 {return ""}
     buf: [257]u16
     n := w.GetWindowTextW(package_picker, &buf[0], len(buf))
@@ -33,14 +39,19 @@ selected_package :: proc() -> string {
 }
 
 query_packages :: proc() {
-    if packages.worker != nil || task.kind != .Idle || !device_ready() {return}
+    if closing || task.kind != .Idle || !device_ready() {return}
+    // 快速收起再展开时，先等上一条命令退出，不能覆盖仍在使用的 Command。
+    if packages.worker != nil {
+        query_pending = sync.atomic_load(&packages.stop)
+        return
+    }
     packages_started = time.tick_now()
     // 只查询前台 Activity，不枚举后台进程或服务。
     query :: "dumpsys activity activities | grep -E '^[[:space:]]*(mFocusedApp|topResumedActivity|mResumedActivity|ResumedActivity)[:=]'"
     if start(&packages, "packages", adb_path, "-s", devices[selected].serial, "shell", query) {
-        set_text(filter_hint, "Package filter  (loading...)")
+        set_text(filter_hint, "正在查询前台应用…")
     } else {
-        set_text(filter_hint, "Cannot load packages. Reopen to retry.")
+        show_error("无法查询前台应用，请重新展开列表")
     }
 }
 
@@ -63,28 +74,39 @@ foreground_package :: proc(output: string) -> string {
 }
 
 poll_packages :: proc() {
-    if packages.worker == nil {return}
+    if packages.worker == nil do return
     if !join_if_done(&packages) {
         if time.tick_since(packages_started) > 12*time.Second {sync.atomic_store(&packages.stop, true)}
         return
     }
+    opened := w.SendMessageW(package_picker, w.CB_GETDROPPEDSTATE, 0, 0) != 0
+    if closing || packages.stop || !opened {
+        packages = {}
+        retry := query_pending
+        query_pending = false
+        if !closing && opened {
+            if retry {query_packages()} else {set_text(filter_hint, "查询超时，请重新展开")}
+        }
+        return
+    }
     defer packages = {}
-    if closing {return}
     name := ""
-    if !packages.stop && packages.success && !packages.overflow {
+    if packages.success && !packages.overflow {
         name = foreground_package(string(packages.output[:packages.count]))
     }
     trace("packages", "Foreground: %s", name)
     current := selected_package()
-    opened := w.SendMessageW(package_picker, w.CB_GETDROPPEDSTATE, 0, 0) != 0
-    if opened {w.SendMessageW(package_picker, w.CB_SHOWDROPDOWN, 0, 0)}
+    // 重算列表高度会同步触发 CLOSEUP 和 DROPDOWN，不能当作用户操作。
+    refreshing_list = true
+    defer refreshing_list = false
+    w.SendMessageW(package_picker, w.CB_SHOWDROPDOWN, 0, 0)
     w.SendMessageW(package_picker, w.CB_RESETCONTENT, 0, 0)
-    add_package("All packages")
+    add_package("全部应用")
     if name != "" {add_package(name)}
     keep := current != "" && current == name
     w.SendMessageW(package_picker, w.CB_SETCURSEL, 1 if keep else 0, 0)
-    set_text(filter_hint, package_hint if name != "" else "No foreground app found. Reopen to retry.")
-    if current != "" && !keep {show_status("Foreground app changed. All packages selected.")}
+    set_text(filter_hint, package_hint if name != "" else "未找到前台应用，请重新展开")
+    if current != "" && !keep {show_status("前台应用已切换，已选择全部应用")}
     // 重新展开让 Win32 按新条目数计算高度。
-    if opened {w.SendMessageW(package_picker, w.CB_SHOWDROPDOWN, 1, 0)}
+    w.SendMessageW(package_picker, w.CB_SHOWDROPDOWN, 1, 0)
 }

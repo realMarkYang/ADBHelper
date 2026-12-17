@@ -7,7 +7,9 @@ import "core:sync"
 import "core:time"
 
 Device :: struct {
-    serial, model, state: string,
+    serial, 
+    model,
+    state: string,
 }
 
 devices: [dynamic]Device
@@ -46,8 +48,9 @@ refresh_devices :: proc(output: string, ok: bool) {
         for field in fields[2:] {
             if strings.has_prefix(field, "model:") {d.model = field[6:]}
         }
-        if d.model == "" {d.model = "Android"}
-        if d.serial == old {selected = len(devices)}
+        if d.model == "" do d.model = "Android"
+        if d.serial == old do selected = len(devices)
+
         if first < 0 && d.state == "device" {first = len(devices)}
         label := fmt.tprintf("%s  (%s)", d.model, d.serial)
         w.SendMessageW(device_picker, w.CB_ADDSTRING, 0, w.LPARAM(uintptr(rawptr(wide(label)))))
@@ -68,7 +71,8 @@ refresh_devices :: proc(output: string, ok: bool) {
     }
     w.SendMessageW(device_picker, w.CB_SETCURSEL, w.WPARAM(selected), 0)
     update_controls()
-    if !ok || !header {set_text(connection, "Device check failed. Check the tools and reconnect.")}
+    
+    if !ok || !header do show_error("设备检测失败，请检查 ADB 和 USB 连接")
 }
 
 poll_devices :: proc() {
@@ -81,7 +85,10 @@ poll_devices :: proc() {
             return
         }
         ok := scan.success && !scan.overflow
-        if closing {scan = {}; return}
+        if closing {
+            scan = {}; 
+            return
+        }
         if ok {
             refresh_devices(string(scan.output[:scan.count]), true)
         } else if task.kind == .Idle {

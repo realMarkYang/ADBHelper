@@ -10,11 +10,6 @@ import "core:time"
 // 多个工作线程可能同时输出，整条消息共用一把锁。Release 编译掉日志。
 when ODIN_DEBUG {
     trace_lock: sync.Mutex
-    foreign import kernel32 "system:kernel32.lib"
-    @(default_calling_convention="system")
-    foreign kernel32 {
-        GetLocalTime :: proc(now: ^w.SYSTEMTIME) ---
-    }
 }
 
 trace :: #force_inline proc(tag, format: string, args: ..any) {
@@ -94,7 +89,7 @@ run :: proc(c: ^Command) {
                 trace(c.tag, "No exit code (started=%t, stop requested=%t)", c.started, sync.atomic_load(&c.stop))
             }
             if c.stopped {trace(c.tag, "ADB client terminated")}
-            if c.write_error {trace(c.tag, "Log write failed")}
+            if c.write_error {trace(c.tag, "File write failed")}
             if c.overflow {trace(c.tag, "Output truncated at %d bytes", c.count)}
         }
     }
@@ -157,8 +152,7 @@ launch_adb :: proc(c: ^Command) -> (process, reader: w.HANDLE) {
     trace(c.tag, "%s", c.line)
     // 第一个参数指定实际运行的磁盘文件。第二个参数包含 argv[0] 和参数，Windows 可能修改
     // 这段 UTF-16 缓冲，所以传入独立转换结果。CREATE_NO_WINDOW 避免每次轮询弹出控制台。
-    if !w.CreateProcessW(wide(adb_path), wide(c.line), nil, nil, true,
-                         w.CREATE_NO_WINDOW, nil, nil, &si, &info) {
+    if !w.CreateProcessW(wide(adb_path), wide(c.line), nil, nil, true,w.CREATE_NO_WINDOW, nil, nil, &si, &info) {
         when ODIN_DEBUG {trace(c.tag, "CreateProcessW failed: %v", w.GetLastError())}
         return
     }
@@ -193,7 +187,7 @@ drain_output :: proc(c: ^Command, process, reader: w.HANDLE) -> bool {
         // 即使子进程已经退出，仍需读完管道中的剩余数据。
         w.PeekNamedPipe(reader, nil, 0, nil, &available, nil)
         if available == 0 {
-            if exited {break}
+            if exited do break
             // 空闲时降低轮询频率，有数据后立即恢复。
             w.WaitForSingleObject(process, wait_ms)
             wait_ms = min(wait_ms*2, 25)
@@ -201,7 +195,9 @@ drain_output :: proc(c: ^Command, process, reader: w.HANDLE) -> bool {
         }
         wait_ms = 1
         if !w.ReadFile(reader, &buf[pending], min(available, u32(len(buf)-pending)), &n, nil) {
-            when ODIN_DEBUG {trace(c.tag, "ReadFile failed: %v", w.GetLastError())}
+            when ODIN_DEBUG {
+                trace(c.tag, "ReadFile failed: %v", w.GetLastError())
+            }
             w.TerminateProcess(process, 1)
             w.WaitForSingleObject(process, w.INFINITE)
             return false
@@ -214,14 +210,14 @@ drain_output :: proc(c: ^Command, process, reader: w.HANDLE) -> bool {
             continue
         }
 
-        pending = write_log_chunk(c, buf[:pending+int(n)], &total)
+        pending = write_file_chunk(c, buf[:pending+int(n)], &total)
         if c.write_error {sync.atomic_store(&c.stop, true)}
     }
     return true
 }
 
 // data 包含上次留下的半行。返回需要保留到下一次读取的字节数。
-write_log_chunk :: proc(c: ^Command, data: []byte, total: ^u64) -> int {
+write_file_chunk :: proc(c: ^Command, data: []byte, total: ^u64) -> int {
     count, consumed := len(data), len(data)
     if c.uid != "" {
         count, consumed = filter_log(data, c.uid)

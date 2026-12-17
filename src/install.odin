@@ -10,22 +10,22 @@ last_second: int
 
 install_apk :: proc(path: string) {
     if !device_ready() {
-        show_status("Connect and authorize a device first.")
+        show_error("请先连接设备并允许 USB 调试")
         return
     }
     if !strings.has_suffix(strings.to_lower(path, context.temp_allocator), ".apk") {
-        show_status("Choose a single APK file.")
+        show_error("请选择 APK 文件")
         return
     }
     // Finish the transfer before opening a package installer session.
     if start_task(.Install, "install", "--no-streaming", "-r", path) {
         install_time = time.tick_now()
         last_second = 0
-        set_text(browse, "Cancel")
-        show_status("Sending APK... Keep the phone connected.")
+        set_text(browse, "取消安装")
+        show_status("正在传输安装包，请保持手机连接")
         update_controls()
     } else {
-        show_status("Invalid device or APK path.")
+        show_error("设备或安装包路径无效")
     }
 }
 
@@ -38,7 +38,7 @@ choose_apk :: proc(hwnd: w.HWND) {
     // nMaxFile 以 UTF-16 代码单元计数，不能传以字节为单位的缓冲区大小。
     dialog := w.OPENFILENAMEW{
         lStructSize = size_of(w.OPENFILENAMEW), hwndOwner = hwnd,
-        lpstrFilter = wide("Android packages (*.apk)\x00*.apk\x00\x00"),
+        lpstrFilter = wide("安卓安装包 (*.apk)\x00*.apk\x00\x00"),
         lpstrFile = &path[0], nMaxFile = len(path),
         Flags = w.OFN_FILEMUSTEXIST | w.OFN_NOCHANGEDIR | w.OFN_PATHMUSTEXIST,
     }
@@ -54,7 +54,7 @@ drop_apk :: proc(drop: w.HDROP) {
     defer w.DragFinish(drop)
     if closing || task.kind != .Idle || choosing_apk {return}
     if w.DragQueryFileW(drop, 0xffffffff, nil, 0) != 1 {
-        show_status("Drop one APK at a time.")
+        show_error("一次只能拖入一个安装包")
         return
     }
     path: [32768]u16
@@ -67,29 +67,30 @@ show_install_progress :: proc() {
     seconds := int(time.tick_since(install_time)/time.Second)
     if seconds == last_second {return}
     last_second = seconds
-    set_text(status, fmt.tprintf("Sending or installing APK   %02d:%02d\nKeep the phone unlocked and check for prompts.",
+    set_text(hint, fmt.tprintf("正在安装  %02d:%02d，请留意手机提示",
                                  seconds/60, seconds%60))
 }
 
 finish_install :: proc(result: string) {
-    set_text(browse, "Browse...")
+    set_text(hint, "将 APK 文件拖到窗口即可安装")
+    set_text(browse, "选择安装包")
     if task.disconnected {
-        show_status("Device disconnected. Check the installation on the phone.")
+        show_error("设备已断开，请在手机上确认安装结果")
     } else if task.success && strings.contains(result, "Success") && !strings.contains(result, "Failure [") {
-        show_status("APK installed successfully.")
+        show_status("应用安装成功")
     } else if task.stop {
-        show_status("Stopped waiting. Check the phone before trying again.")
+        show_error("已停止等待，请在手机上确认安装结果")
     } else if strings.contains(result, "INSTALL_FAILED_USER_RESTRICTED") {
-        show_status("Installation blocked. Check USB installation settings on the phone.")
+        show_error("安装被阻止，请检查手机的 USB 安装权限")
     } else if strings.contains(result, "failed to stat") || strings.contains(result, "cannot stat") {
-        show_status("Cannot read the APK. Check its location and permissions.")
+        show_error("无法读取安装包，请检查路径和权限")
     } else if strings.contains(result, "UPDATE_INCOMPATIBLE") {
-        show_status("Signature mismatch. Ask for a build signed with the same key.")
+        show_error("应用签名不一致，请使用相同签名的安装包")
     } else if strings.contains(result, "VERSION_DOWNGRADE") {
-        show_status("A newer version is installed. Choose a newer APK.")
+        show_error("手机已安装更高版本，请更换安装包")
     } else if strings.contains(result, "INSUFFICIENT_STORAGE") {
-        show_status("Free up space on the phone and try again.")
+        show_error("手机存储空间不足，请清理后重试")
     } else {
-        show_status("Install failed. Check the APK and allow installation on the phone.")
+        show_error("安装失败，请检查安装包和手机安装权限")
     }
 }

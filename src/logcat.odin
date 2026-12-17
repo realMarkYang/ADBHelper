@@ -11,20 +11,21 @@ logs, log_path: string
 record_time: time.Tick
 
 open_logs :: proc(hwnd: w.HWND) {
-    if !show_log() {
-        w.MessageBoxW(hwnd, wide("Cannot open the logs folder."), wide(APP_NAME), w.MB_ICONERROR)
+    if !show_folder(logs, log_path) {
+        show_error("无法打开日志目录，请检查路径和权限")
     }
 }
 
-show_log :: proc() -> bool {
-    if logs == "" || os.make_directory_all(logs) != nil {return false}
+show_folder :: proc(folder, file: string) -> bool {
+    if folder == "" || os.make_directory_all(folder) != nil do return false
+
     root := os.get_env("SystemRoot", context.temp_allocator)
     if root == "" {return false}
     explorer := fmt.tprintf("%s\\explorer.exe", root)
-    target := fmt.tprintf("\"%s\"", logs)
-    if log_path != "" && os.is_file(log_path) {
-        // Explorer 的 /select, 参数让窗口打开父目录并选中该文件。文件已移走时沿用目录路径。
-        target = fmt.tprintf("/select,\"%s\"", log_path)
+    target := fmt.tprintf("\"%s\"", folder)
+    if file != "" && os.is_file(file) {
+        // Explorer 用 /select, 让窗口打开目录并选中文件。文件已移动时退回打开目录。
+        target = fmt.tprintf("/select,\"%s\"", file)
     }
     line := fmt.tprintf("\"%s\" %s", explorer, target)
     si := w.STARTUPINFOW{cb = size_of(w.STARTUPINFOW)}
@@ -47,7 +48,7 @@ request_log :: proc() {
     }
     for r in name {
         if !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_' || r == '.') {
-            show_status("Invalid package. Refresh the list.")
+            show_error("应用包名无效，请刷新列表")
             return
         }
     }
@@ -56,10 +57,10 @@ request_log :: proc() {
     if !start_task(.Lookup, "shell", "cmd", "package","list", "packages", "-U", "--user", "current", name) {
         delete(task.lookup)
         task = {}
-        show_status("Cannot check this package.")
+        show_error("无法查询应用，请检查设备连接")
         return
     }
-    show_status("Checking package on device...")
+    show_status("正在检查所选应用…")
     update_controls()
 }
 
@@ -67,7 +68,7 @@ finish_lookup :: proc(result: string) -> string {
     defer delete(task.lookup)
     if closing {return ""}
     if task.stop || task.disconnected {
-        show_status("Package check stopped. Check the connection.")
+        show_error("应用查询中断，请检查设备连接")
         return ""
     }
 
@@ -82,7 +83,7 @@ finish_lookup :: proc(result: string) -> string {
             return strings.clone(fields[1][4:], context.temp_allocator)
         }
     }
-    show_status("Package not found. Check the name and selected device.")
+    show_error("未找到应用，请检查包名和所选设备")
     return ""
 }
 
@@ -103,26 +104,20 @@ filter_log :: proc(data: []byte, uid: string) -> (matched, consumed: int) {
     return
 }
 
-start_log :: proc(uid: string) {
-    if logs == "" || os.make_directory_all(logs) != nil {
-        show_status("Cannot create the logs folder. Check folder permissions.")
-        return
-    }
-    device := devices[selected]
-    model := strings.builder_make(context.temp_allocator)
-    for r, i in device.model {
-        if i >= 64 {break}
-        if r < 32 || strings.contains_rune("<>:\"/\\|?*", r) {
-            strings.write_byte(&model, '_')
-        } else {
-            strings.write_rune(&model, r)
-        }
-    }
+log_prefix :: proc(folder: string) -> string {
     now := time.now()
     year, month, day := time.date(now)
     hour, minute, second := time.clock(now)
-    prefix := fmt.tprintf("%s\\%s_%04d%02d%02d_%02d%02d%02dZ", logs, strings.to_string(model),
+    return fmt.tprintf("%s\\%s_%04d%02d%02d_%02d%02d%02dZ", folder, device_filename(),
                           year, int(month), day, hour, minute, second)
+}
+
+start_log :: proc(uid: string) {
+    if logs == "" || os.make_directory_all(logs) != nil {
+        show_error("无法创建日志目录，请检查写入权限")
+        return
+    }
+    prefix := log_prefix(logs)
     for i in 0..<100 {
         path := fmt.tprintf("%s_%02d.txt", prefix, i)
         // CREATE_NEW 保证同名文件不会被覆盖，遇到重名就尝试下一个序号。
@@ -150,13 +145,15 @@ start_log :: proc(uid: string) {
         }
         delete(log_path)
         log_path = strings.clone(path)
-        set_text(folder_button, "Show in Explorer")
-        set_text(record, "Stop Recording")
-        show_status("Starting recording...")
+        w.ShowWindow(saved_link, w.SW_HIDE)
+        w.ShowWindow(log_info, w.SW_SHOWNA)
+        set_text(log_info, "正在准备日志文件…")
+        set_text(record, "停止采集")
+        show_status("正在启动日志采集…")
         update_controls()
         return
     }
-    show_status("Cannot create the log file. Check free space and permissions.")
+    show_error("无法创建日志文件，请检查空间和权限")
 }
 
 show_recording_progress :: proc() {
@@ -165,7 +162,7 @@ show_recording_progress :: proc() {
     seconds := int(time.tick_since(record_time)/time.Second)
     size := sync.atomic_load(&task.bytes_written)
     file := log_path[strings.last_index(log_path, "\\")+1:]
-    set_text(status, fmt.tprintf("Recording   %02d:%02d:%02d     %.1f KB\n%s",
+    set_text(log_info, fmt.tprintf("采集中   %02d:%02d:%02d     %.1f KB\n%s",
         seconds/3600, seconds/60%60, seconds%60, f64(size)/1024, file))
 }
 
@@ -173,26 +170,28 @@ finish_log :: proc() {
     filtered := task.uid != ""
     delete(task.uid)
     record_time = {}
-    set_text(record, "Start Recording")
-    message := "Log saved"
+    set_text(record, "开始采集")
+    message := "日志已保存"
     if !task.started {
-        message = "Could not start logging. Check the tools. Empty file"
+        message = "日志采集启动失败，请检查 ADB"
     } else if task.write_error {
-        message = "Write failed. Check free space. Partial log"
+        message = "日志写入失败，请检查磁盘空间"
     } else if task.disconnected || !task.stopped {
-        message = "Connection lost or recording interrupted. Partial log"
+        message = "连接或采集中断，已保留部分日志"
     } else if filtered && !task.has_logs {
-        message = "No matching logs. Run the app and try again. Empty file"
+        message = "没有匹配的日志，请运行所选应用后重试"
     } else if saved_link != nil {
         trace("ui", "Log saved: %s", log_path)
-        // 底部只容纳三行，长路径优先显示文件名。定位始终使用完整的 log_path。
+        // 日志区只容纳两行，长路径优先显示文件名。定位始终使用完整的 log_path。
         label := log_path
-        if len(label) > 96 {label = log_path[strings.last_index(log_path, "\\")+1:]}
+        if len(label) > 80 {label = log_path[strings.last_index(log_path, "\\")+1:]}
         path, _ := strings.replace_all(label, "&", "&amp;", context.temp_allocator)
-        set_text(saved_link, fmt.tprintf("<a>Log saved\n%s</a>", path))
-        w.ShowWindow(status, w.SW_HIDE)
+        set_text(saved_link, fmt.tprintf("<a>%s</a>", path))
+        show_status(message)
+        w.ShowWindow(log_info, w.SW_HIDE)
         w.ShowWindow(saved_link, w.SW_SHOWNA)
         return
     }
-    show_status(fmt.tprintf("%s\n%s", message, log_path))
+    set_text(log_info, message)
+    show_error(message)
 }
