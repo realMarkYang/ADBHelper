@@ -6,15 +6,14 @@ import "core:strconv"
 import "core:strings"
 import w "core:sys/windows"
 
-// The same executable serves as the application and the update helper.
-// Only --apply-update prevents the application window from opening.
+// 同一个程序用不同模式启动, 分别完成自主替换以及清理工作
 handle_arguments :: proc(args: []string, current_version, base_url: string) -> (exit_app: bool, message: string) {
     if len(args) < 2 {return}
 
     switch args[1] {
-    case "--apply-update":
+    case "--apply-update":  //更新任务，停止主进程同时备份主进程, 同时将下载好的exe替换过去
         return true, apply_update(args, current_version, base_url)
-    case "--update-cleanup":
+    case "--update-cleanup": //清理任务, 删除旧的exe
         cleanup_update(args)
     }
     return

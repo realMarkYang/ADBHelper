@@ -24,29 +24,40 @@ main :: proc() {
     base_url := strings.clone(update.base_url)
     defer delete(base_url)
 
-    if exit_app, message := updater.handle_arguments(os.args, APP_VERSION, base_url); exit_app {
-        if message != "" {
-            w.MessageBoxW(nil, wide(message), wide("ADBHelper 更新"), w.MB_ICONERROR)
-        }
+    exit_app, message := updater.handle_arguments(os.args, APP_VERSION, base_url)
+    if exit_app {
+        if message != "" do w.MessageBoxW(nil, wide(message), wide("ADBHelper 更新"), w.MB_ICONERROR)
         return
     }
 
     trace("app", "Starting, embedded ADB=%t", embed_adb)
     defer trace("app", "Exited")
-    hwnd := create_window()
+    //创建一个父窗口, 按照windows的惯例，若是我们想创建一个带有按钮的窗口之类的控件
+    //我们得先创建一个父窗口然后在父窗口里面创建一个子窗口，没错button也是一个窗口:)
+    //我们可以拿到一个窗口的句柄，别忘了校验句柄的有效性
+    hwnd := create_window() 
     if hwnd == nil do return
+    
     defer updater.free_release(pending_update)
-    // 子控件只借用 WM_SETFONT 传入的字体。等窗口销毁后，由创建字体的程序统一释放。
+    //销毁字体
     defer w.DeleteObject(w.HGDIOBJ(font))
     defer w.DeleteObject(w.HGDIOBJ(link_font))
     defer w.DeleteObject(w.HGDIOBJ(small))
     defer w.DeleteObject(w.HGDIOBJ(heading))
     defer w.DeleteObject(w.HGDIOBJ(symbols))
 
+    //创建我们程序的工作目录
     local := os.get_env("LOCALAPPDATA", context.temp_allocator)
-    if local != "" {logs = fmt.aprintf("%s\\ADBHelper\\Logs", local)}
-    if local != "" {images = fmt.aprintf("%s\\ADBHelper\\Image", local)}
-    if local != "" {videos = fmt.aprintf("%s\\ADBHelper\\Video", local)}
+    if local == "" 
+    {
+        trace("app", "local path is not avaliable")
+        return
+    }
+
+    logs = fmt.aprintf("%s\\ADBHelper\\Logs", local)
+    images = fmt.aprintf("%s\\ADBHelper\\Image", local)
+    videos = fmt.aprintf("%s\\ADBHelper\\Video", local)
+
     defer delete(taps.serial)
     defer delete(taps.state)
     defer delete(videos)
