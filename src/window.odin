@@ -291,14 +291,15 @@ draw_button :: proc(item: ^Draw_Item)
 	{fill, ink = 0x9b5521, 0xffffff}
 	if folder
 	{fill = background}
-	if (child == video_button && video.phase == .Recording) ||
-	   (child == record && task.kind == .Record) ||
+	if (child == video_button && video.phase == .Recording) ||(child == record && task.kind == .Record) ||
 	   (child == browse && task.kind == .Install)
 	{
 		fill, ink = 0x4134b3, 0xffffff
 	}
 	if item.state & 4 != 0
-	{fill, ink = 0xf4f1ee, 0x938678}
+	{
+        fill, ink = 0xf4f1ee, 0x938678
+    }
 	brush := w.HBRUSH(w.GetStockObject(w.DC_BRUSH))
 	face := w.SelectObject(dc, w.HGDIOBJ(link_font if folder else font))
 	w.SetDCBrushColor(dc, fill)
