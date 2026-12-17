@@ -12,6 +12,9 @@ APP_NAME :: "ADBHelper"
 APP_VERSION: string
 
 choosing_apk, closing, adb_available: bool
+WINDOW_HEIGHT:: 500
+WINDOW_WIDTH:: 360
+
 
 workers_idle :: proc() -> bool
 {
@@ -80,6 +83,7 @@ main :: proc()
 	adb_path = prepare_adb(local)
 	defer delete(adb_path)
 	trace("app", "ADB path: %s", adb_path)
+	//检查adb是否可用
 	adb_available = adb_path != "" && os.is_file(adb_path)
 	if !adb_available
 	{
@@ -95,21 +99,33 @@ main :: proc()
 		trace("update", "Cannot start update check")
 	}
 	w.ShowWindow(hwnd, w.SW_SHOW)
+	message_pump(hwnd)
+}
+
+message_pump :: proc(hwnd: w.HWND)
+{
 	msg: w.MSG
 	for w.GetMessageW(&msg, nil, 0, 0) > 0
 	{
-		free_all(context.temp_allocator)
+		free_all(context.temp_allocator) //这里其实是用了一个游戏上的技巧，每帧都会释放temp_allocator
 		// 让系统先处理 Tab 焦点切换等导航键。已经消费的消息不能再次 Dispatch。
 		if msg.message == w.WM_LBUTTONDOWN
-		{keyboard_focus = false}
+		{
+			keyboard_focus = false
+		}
 		if msg.message == w.WM_KEYDOWN
-		{keyboard_focus = true}
+		{
+			keyboard_focus = true
+		}
 		if w.IsDialogMessageW(hwnd, &msg)
-		{continue}
-		w.TranslateMessage(&msg)
+		{
+			continue
+		}
+		w.TranslateMessage(&msg) //old school code
 		w.DispatchMessageW(&msg)
 	}
 }
+
 
 create_window :: proc() -> w.HWND
 {
@@ -120,6 +136,7 @@ create_window :: proc() -> w.HWND
 	instance := w.HINSTANCE(w.GetModuleHandleW(nil))
 	title := wide(APP_NAME)
 	icon_id := uintptr(101) // app.rc
+
 	class := w.WNDCLASSW \
 	{
 		hInstance     = instance,
@@ -128,10 +145,11 @@ create_window :: proc() -> w.HWND
 		hIcon         = w.LoadIconW(instance, cstring16(rawptr(icon_id))),
 		hCursor       = w.LoadCursorW(nil, cstring16(w._IDC_ARROW)),
 	}
+
 	if w.RegisterClassW(&class) == 0 do return nil
 	// WS_CLIPCHILDREN 让父窗口绘制背景时避开子控件，减少重绘时的覆盖和闪烁。
 	style: u32 = w.WS_CAPTION | w.WS_SYSMENU | w.WS_MINIMIZEBOX | w.WS_CLIPCHILDREN
-	hwnd := w.CreateWindowExW(0, title, title, style, w.CW_USEDEFAULT, w.CW_USEDEFAULT, 500, 360, nil, nil, instance, nil)
+	hwnd := w.CreateWindowExW(0, title, title, style, w.CW_USEDEFAULT, w.CW_USEDEFAULT, WINDOW_HEIGHT, WINDOW_WIDTH, nil, nil, instance, nil)
 	if hwnd == nil do return nil
 	create_controls(hwnd, style)
 	return hwnd
@@ -153,7 +171,7 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
 	case w.WM_DRAWITEM:
 		draw_button(cast(^Draw_Item)uintptr(lp))
 		return 1
-	case w.WM_SETCURSOR:
+	case w.WM_SETCURSOR:    //当用户鼠标放置在下载链接和close链接上面的时候直接将光标切换成hand
 		child := w.HWND(wp)
 		if child == update_download || child == update_close
 		{
@@ -194,8 +212,7 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
 	case w.WM_TIMER:
 		// 下拉列表展开时暂缓刷新，关闭时等待所有线程释放句柄。
 		poll_update(hwnd)
-		if !adb_available
-		{return 0}
+		if !adb_available do return 0
 		poll_video()
 		poll_taps()
 		if choosing_apk do return 0
@@ -209,7 +226,9 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
 		}
 		poll_task()
 		if closing && workers_idle()
-		{w.DestroyWindow(hwnd)}
+		{
+            w.DestroyWindow(hwnd)
+        }
 		return 0
 
 	case w.WM_DROPFILES:
@@ -217,13 +236,15 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
 		return 0
 	case w.WM_COMMAND:
 		if closing || choosing_apk || lp == 0
-		{return 0}
+		{
+            return 0
+        }
 		// 控件通知的 lp 是发送者 HWND，wp 高 16 位是通知码，低 16 位是控件 ID。
 		// 本窗口创建控件时没有分配 ID，所以先按句柄区分来源，再检查通知码。
 		handle_control(hwnd, w.HWND(uintptr(lp)), wp >> 16)
 		return 0
 
-	case updater.CLOSE_MESSAGE:
+	case updater.CLOSE_MESSAGE: //当下载器发送了close message 那么我们就要根据当前应用的具体情况去判断能不能关闭
 		if can_update()
 		{
 			w.PostMessageW(hwnd, w.WM_CLOSE, 0, 0)
@@ -235,19 +256,31 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
 		// 直到最后一个线程退出、日志刷盘完成后再 DestroyWindow。
 		closing = true
 		if taps.command.worker != nil
-		{sync.atomic_store(&taps.command.stop, true)}
+		{
+			sync.atomic_store(&taps.command.stop, true)
+		}
 		stop_video()
 		w.EnableWindow(hwnd, false)
 		if capture.worker != nil
-		{sync.atomic_store(&capture.stop, true)}
+		{
+			sync.atomic_store(&capture.stop, true)
+		}
 		if packages.worker != nil
-		{sync.atomic_store(&packages.stop, true)}
+		{
+			sync.atomic_store(&packages.stop, true)
+		}
 		if scan.worker != nil
-		{sync.atomic_store(&scan.stop, true)}
+		{
+			sync.atomic_store(&scan.stop, true)
+		}
 		if task.worker != nil
-		{sync.atomic_store(&task.stop, true)}
+		{
+			sync.atomic_store(&task.stop, true)
+		}
 		if workers_idle()
-		{w.DestroyWindow(hwnd)}
+		{
+			w.DestroyWindow(hwnd)
+		}
 		return 0
 	case w.WM_DESTROY:
 		// WM_DESTROY 表示窗口已销毁。投递 WM_QUIT 才会让 GetMessageW 返回 0，
@@ -265,13 +298,19 @@ handle_control :: proc(hwnd, source: w.HWND, notification: w.WPARAM)
 	{
 	case update_download:
 		if notification == 0
-		{download_update(hwnd)}
+		{
+			download_update(hwnd)
+		}
 	case update_close:
 		if notification == 0
-		{dismiss_update(hwnd)}
+		{
+			dismiss_update(hwnd)
+		}
 	case device_picker:
 		if notification != w.CBN_SELCHANGE || task.kind != .Idle
-		{return}
+		{
+			return
+		}
 		reset_packages()
 		selected = int(w.SendMessageW(device_picker, w.CB_GETCURSEL, 0, 0))
 
@@ -285,15 +324,21 @@ handle_control :: proc(hwnd, source: w.HWND, notification: w.WPARAM)
 
 	case tap_box:
 		if notification == 0 && taps.known
-		{request_taps(true)}
+		{
+			request_taps(true)
+		}
 	case retry_taps:
 		show_status("正在重新查询触点设置…")
 		request_taps(false)
 	case video_button:
 		if video.phase == .Recording
-		{stop_video()}
+		{
+			stop_video()
+		}
 		else
-		{start_video()}
+		{
+			start_video()
+		}
 
 	case video_folder:
 		if !show_folder(videos, "")

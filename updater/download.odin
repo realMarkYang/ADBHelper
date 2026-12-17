@@ -42,7 +42,9 @@ parse_url :: proc(base, filename: string) -> (url: Url, ok: bool)
 	authority, _, path := strings.partition(rest, "/")
 	host, colon, port_text := strings.partition(authority, ":")
 	if host == ""
-	{return}
+	{
+        return
+    }
 	for c in host
 	{
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')
@@ -51,13 +53,17 @@ parse_url :: proc(base, filename: string) -> (url: Url, ok: bool)
 		}
 	}
 	if strings.contains_any(path, "?#\\")
-	{return}
+	{
+        return
+    }
 
 	if colon != ""
 	{
 		number, valid := strconv.parse_u64(port_text, 10)
 		if !valid || number == 0 || number > 65535
-		{return}
+		{
+            return
+        }
 		url.port = u16(number)
 	}
 
@@ -79,45 +85,65 @@ download :: proc(base_url, filename: string, limit: int) -> (data: []byte, ok: b
 {
 	url, valid := parse_url(base_url, filename)
 	if !valid
-	{return}
+	{
+        return
+    }
 
 	// HTTPS uses the system proxy and certificate validation; HTTP is direct.
 	access: u32 = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY if url.tls else WINHTTP_ACCESS_TYPE_NO_PROXY
 	session := WinHttpOpen(wide("ADBHelper"), access, nil, nil, 0)
 	if session == nil
-	{return}
+	{
+        return
+    }
 	defer WinHttpCloseHandle(session)
 
 	if !WinHttpSetTimeouts(session, 4000, 4000, 4000, 8000)
-	{return}
+	{
+        return
+    }
 
 	connection := WinHttpConnect(session, wide(url.host), url.port, 0)
 	if connection == nil
-	{return}
+	{
+        return
+    }
 	defer WinHttpCloseHandle(connection)
 
 	flags: u32 = WINHTTP_FLAG_SECURE if url.tls else 0
 	request := WinHttpOpenRequest(connection, wide("GET"), wide(url.path), nil, nil, nil, flags)
 	if request == nil
-	{return}
+	{
+        return
+    }
 	defer WinHttpCloseHandle(request)
 
 	// Do not let the server redirect to another download address.
 	redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER
 	if !WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, size_of(redirect_policy))
-	{return}
+	{
+        return
+    }
 	if !WinHttpSendRequest(request, nil, 0, nil, 0, 0, 0)
-	{return}
+	{
+        return
+    }
 	if !WinHttpReceiveResponse(request, nil)
-	{return}
+	{
+        return
+    }
 
 	status: u32
 	size := u32(size_of(status))
 	query: u32 = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER
 	if !WinHttpQueryHeaders(request, query, nil, &status, &size, nil)
-	{return}
+	{
+        return
+    }
 	if status != 200
-	{return}
+	{
+        return
+    }
 
 	bytes := make([dynamic]byte, context.temp_allocator)
 	buffer: [64 * 1024]byte
@@ -126,13 +152,21 @@ download :: proc(base_url, filename: string, limit: int) -> (data: []byte, ok: b
 	{
 		count: u32
 		if !WinHttpReadData(request, &buffer, len(buffer), &count)
-		{return}
+		{
+            return
+        }
 		if count == 0
-		{return bytes[:], true}
+		{
+            return bytes[:], true
+        }
 		if len(bytes) + int(count) > limit
-		{return}
+		{
+            return
+        }
 		if time.tick_since(started) > 120 * time.Second
-		{return}
+		{
+            return
+        }
 		append(&bytes, ..buffer[:count])
 	}
 }
@@ -142,7 +176,9 @@ download_executable :: proc(base_url, hash: string) -> []byte
 {
 	expected, err := hex.decode(transmute([]byte)hash, context.temp_allocator)
 	if err != nil || len(expected) != 32
-	{return nil}
+	{
+        return nil
+    }
 
 	bytes, ok := download(base_url, "ADBHelper.exe", MAX_EXE_SIZE)
 	if !ok || len(bytes) < 2 || bytes[0] != 'M' || bytes[1] != 'Z'
@@ -151,7 +187,9 @@ download_executable :: proc(base_url, hash: string) -> []byte
 	}
 
 	if !matches_sha256(bytes, expected)
-	{return nil}
+	{
+        return nil
+    }
 	return bytes
 }
 
@@ -159,7 +197,9 @@ download_executable :: proc(base_url, hash: string) -> []byte
 matches_sha256 :: proc(data, expected: []byte) -> bool
 {
 	if len(expected) != 32
-	{return false}
+	{
+        return false
+    }
 	hash: sha2.Context_256
 	digest: [32]byte
 	sha2.init_256(&hash)
@@ -168,7 +208,9 @@ matches_sha256 :: proc(data, expected: []byte) -> bool
 	for byte_value, i in digest
 	{
 		if byte_value != expected[i]
-		{return false}
+		{
+            return false
+        }
 	}
 	return true
 }

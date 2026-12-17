@@ -53,6 +53,7 @@ sync_device :: proc()
 	}
 }
 
+//设置点击tap
 request_taps :: proc(write: bool)
 {
 	if !device_ready() || taps.command.worker != nil || closing

@@ -20,13 +20,9 @@ prepare_adb :: proc(local: string) -> string
 	}
 	else
 	{
-		files :: [?]string {
-			"AdbWinApi.dll",
-			"AdbWinUsbApi.dll",
-			"NOTICE.txt",
-			"source.properties",
-			"adb.exe",
-		}
+		//工作所需文件，没错我把NOTICE.txt也加进来了
+		files :: [?]string{"AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt", "source.properties", "adb.exe"}
+
 		// #load 在编译时读取原始字节，编译器把这些常量连同程序代码写入最终 EXE。
 		// Odin string 记录指针和长度，二进制中的 0 字节不会截断内容。这里没有压缩或编码转换。
 		// files[i] 是落盘文件名，data[i] 是对应内容。更新平台工具时两组顺序必须保持一致。
@@ -42,33 +38,40 @@ prepare_adb :: proc(local: string) -> string
 		root := fmt.tprintf("%s\\AndroidTestTool", local)
 		dir := fmt.tprintf("%s\\platform-tools-32.0.0-8006631", root)
 		if os.make_directory_all(root) != nil
-		{return ""}
+		{
+			return ""
+		}
 		if !os.exists(dir)
 		{
 			// 先在同一父目录内写完所有文件，再一次性改名，避免其他实例看到写到一半的目录。
 			staging, err := os.make_directory_temp(root, "setup-", context.temp_allocator)
 			if err != nil
-			{return ""}
+			{
+				return ""
+			}
 			defer
+
+			
 			{
 				// 中途失败或另一个实例抢先发布时清理自己的临时文件。改名成功后原路径已不存在。
 				for name in files
-				{os.remove(fmt.tprintf("%s\\%s", staging, name))}
+				{
+					os.remove(fmt.tprintf("%s\\%s", staging, name))
+				}
 				os.remove(staging)
 			}
 			for name, i in files
 			{
-				if os.write_entire_file_from_string(
-					   fmt.tprintf("%s\\%s", staging, name),
-					   data[i],
-				   ) !=
-				   nil
-				{return ""}
+				if os.write_entire_file_from_string(fmt.tprintf("%s\\%s", staging, name), data[i]) != nil
+				{
+					return ""
+				}
 			}
 			// 不覆盖已存在的目标目录。如果另一实例先完成改名，转到下面校验它写出的文件。
-			if !w.MoveFileExW(wide(staging), wide(dir), w.MOVEFILE_WRITE_THROUGH) &&
-			   !os.exists(dir)
-			{return ""}
+			if !w.MoveFileExW(wide(staging), wide(dir), w.MOVEFILE_WRITE_THROUGH) && !os.exists(dir)
+			{
+				return ""
+			}
 		}
 		for name, i in files
 		{

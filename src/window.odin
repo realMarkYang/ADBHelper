@@ -218,6 +218,7 @@ set_text :: proc(control: w.HWND, label: string)
 	w.InvalidateRect(control, nil, true)
 }
 
+//设置任务栏状态
 show_status :: proc(message: string, error := false)
 {
 	trace("ui", "%s", message)
@@ -286,11 +287,17 @@ draw_button :: proc(item: ^Draw_Item)
 	}
 	folder := child == image_folder || child == video_folder || child == folder_button
 	primary := child == video_button || child == record || child == browse
+	//fill 按钮背景颜色
+	//ink 按钮文字颜色
 	fill, ink := w.COLORREF(0xf9eee3), w.COLORREF(0x95531d)
 	if primary
-	{fill, ink = 0x9b5521, 0xffffff}
+	{
+		fill, ink = 0x9b5521, 0xffffff
+	}
 	if folder
-	{fill = background}
+	{
+		fill = background
+	}
 	if (child == video_button && video.phase == .Recording) ||(child == record && task.kind == .Record) ||
 	   (child == browse && task.kind == .Install)
 	{
@@ -298,8 +305,8 @@ draw_button :: proc(item: ^Draw_Item)
 	}
 	if item.state & 4 != 0
 	{
-        fill, ink = 0xf4f1ee, 0x938678
-    }
+		fill, ink = 0xf4f1ee, 0x938678
+	}
 	brush := w.HBRUSH(w.GetStockObject(w.DC_BRUSH))
 	face := w.SelectObject(dc, w.HGDIOBJ(link_font if folder else font))
 	w.SetDCBrushColor(dc, fill)

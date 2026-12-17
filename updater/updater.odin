@@ -25,9 +25,13 @@ available_release: Release
 start_check :: proc(current_version, base_url: string) -> bool
 {
 	if base_url == ""
-	{return true}
+	{
+        return true
+    }
 	if check_thread != nil
-	{return false}
+	{
+        return false
+    }
 
 	version := strings.clone(current_version)
 	url := strings.clone(base_url)

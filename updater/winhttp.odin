@@ -3,19 +3,19 @@ package updater
 import w "core:sys/windows"
 
 @(private)
-WINHTTP_ACCESS_TYPE_NO_PROXY :: 1
+WINHTTP_ACCESS_TYPE_NO_PROXY :: 1           //	不使用代理，直接连接
 @(private)
-WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY :: 4
+WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY :: 4    //使用自动代理配置
 @(private)
-WINHTTP_FLAG_SECURE :: 0x00800000
+WINHTTP_FLAG_SECURE :: 0x00800000           //	使用 HTTPS
 @(private)
-WINHTTP_OPTION_REDIRECT_POLICY :: 88
+WINHTTP_OPTION_REDIRECT_POLICY :: 88        //设置重定向策略
 @(private)
-WINHTTP_OPTION_REDIRECT_POLICY_NEVER :: 0
+WINHTTP_OPTION_REDIRECT_POLICY_NEVER :: 0   //禁止重定向
 @(private)
-WINHTTP_QUERY_STATUS_CODE :: 19
+WINHTTP_QUERY_STATUS_CODE :: 19             //	获取 HTTP 状态码
 @(private)
-WINHTTP_QUERY_FLAG_NUMBER :: 0x20000000
+WINHTTP_QUERY_FLAG_NUMBER :: 0x20000000     //将查询结果作为数字返回
 
 // WinHTTP 使用系统证书验证。禁止重定向，清单和 EXE 都从配置的发布地址获取。
 foreign import winhttp "system:winhttp.lib"

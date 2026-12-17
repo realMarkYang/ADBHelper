@@ -27,23 +27,22 @@ start_task :: proc(kind: Task_Kind, args: ..string) -> bool
 	append(&command, adb_path, "-s", devices[selected].serial)
 	append(&command, ..args)
 	if !start(&task.command, "task", ..command[:])
-	{return false}
+	{
+        return false
+    }
 	task.kind = kind
 	return true
 }
 
 poll_task :: proc()
 {
-	if task.kind == .Idle
-	{return}
+	if task.kind == .Idle do return
+
 	if !join_if_done(&task.command)
 	{
-		if sync.atomic_load(&task.stop)
-		{return}
-		if task.kind == .Install
-		{show_install_progress()}
-		if task.kind == .Record
-		{show_recording_progress()}
+		if sync.atomic_load(&task.stop) do return
+		if task.kind == .Install do show_install_progress()
+		if task.kind == .Record do show_recording_progress()
 		return
 	}
 
@@ -63,9 +62,11 @@ poll_task :: proc()
 	}
 
 	if task.disconnected && scan.worker == nil
-	{scan_time = {}}
+	{
+        scan_time = {}
+    }
 	task = {}
-	if uid != ""
-	{start_log(uid)}
+	if uid != "" do start_log(uid)
+	
 	update_controls()
 }
