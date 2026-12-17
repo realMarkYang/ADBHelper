@@ -5,17 +5,32 @@ import "base:runtime"
 import "core:os"
 import "core:fmt"
 import "core:sync"
+import "core:strings"
+import "../update_config"
+import "core:thread"
 
 APP_NAME    :: "ADBHelper"
-APP_VERSION :: "0.1.1.2"
+APP_VERSION: string
 
-choosing_apk, closing: bool
+choosing_apk, closing, adb_available: bool
 
 workers_idle :: proc() -> bool {
     return taps.command.worker == nil && video.phase == .Idle && capture.worker == nil && task.worker == nil && scan.worker == nil && packages.worker == nil
 }
 
 main :: proc() {
+    update := update_config.read()
+    // 更新线程可能晚于窗口结束，保留配置直到进程退出。
+    APP_VERSION = strings.clone(update.version)
+    update_base_url = strings.clone(update.base_url)
+    if len(os.args) > 1 && os.args[1] == "--apply-update" {
+        if message := apply_update(os.args); message != "" {
+            w.MessageBoxW(nil, wide(message), wide("ADBHelper 更新"), w.MB_ICONERROR)
+        }
+        return
+    }
+    if len(os.args) > 1 && os.args[1] == "--update-cleanup" {cleanup_update(os.args)}
+
     trace("app", "Starting, embedded ADB=%t", embed_adb)
     defer trace("app", "Exited")
     hwnd := create_window()
@@ -43,12 +58,15 @@ main :: proc() {
     adb_path = prepare_adb(local)
     defer delete(adb_path)
     trace("app", "ADB path: %s", adb_path)
-    if adb_path == "" || !os.is_file(adb_path) {
+    adb_available = adb_path != "" && os.is_file(adb_path)
+    if !adb_available {
         show_error("未找到 ADB，请检查工具文件和目录权限")
-    } else if w.SetTimer(hwnd, 1, 100, nil) == 0 {
+    }
+    if w.SetTimer(hwnd, 1, 100, nil) == 0 {
         show_error("无法启动设备检测，请重新启动程序")
     }
 
+    if update_base_url != "" {update_thread = thread.create_and_start(check_update)}
     w.ShowWindow(hwnd, w.SW_SHOW)
     msg: w.MSG
     for w.GetMessageW(&msg, nil, 0, 0) > 0 {
@@ -128,6 +146,8 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
         }
     case w.WM_TIMER:
         // 下拉列表展开时暂缓刷新，关闭时等待所有线程释放句柄。
+        poll_update(hwnd)
+        if !adb_available {return 0}
         poll_video()
         poll_taps()
         if choosing_apk do return 0
@@ -152,6 +172,11 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
         handle_control(hwnd, w.HWND(uintptr(lp)), wp >> 16)
         return 0
 
+    case w.WM_APP + 1:
+        if !closing && !choosing_apk && task.kind == .Idle && video.phase == .Idle && capture.worker == nil {
+            w.PostMessageW(hwnd, w.WM_CLOSE, 0, 0)
+        }
+        return 0
     case w.WM_CLOSE:
         trace("app", "Closing")
         // 拦截默认的关窗行为。先禁止新操作并向线程发停止信号，保留定时器，

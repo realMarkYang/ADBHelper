@@ -1,8 +1,12 @@
 package main
 
 import "core:fmt"
+import "core:crypto/sha2"
+import "core:encoding/hex"
+import "core:encoding/json"
 import "core:os"
 import "core:strings"
+import "update_config"
 
 // 由链接器声明 SysLink 所需的公共控件版本。
 COMMON_CONTROLS ::
@@ -14,12 +18,16 @@ main :: proc() {
     run_after_build := len(os.args) == 1
     mode := "debug"
     if len(os.args) > 1 {mode = os.args[1]}
+    package_update := mode == "publish"
+    if package_update {mode = "release"}
     external := len(os.args) == 3 && os.args[2] == "external"
-    if (mode != "debug" && mode != "release") || len(os.args) > 2 && !external {
-        fmt.eprintln("Usage: odin run . -- [debug|release] [external]")
+    if (package_update && len(os.args) != 2) || (mode != "debug" && mode != "release") || len(os.args) > 2 && !external {
+        fmt.eprintln("Usage: odin run . -- [debug|release] [external], or odin run . -- publish")
         os.exit(2)
     }
 
+    update := update_config.read()
+    if package_update && update.base_url == "" {publish_error("Set base_url in UPDATE before publishing")}
     debug := mode == "debug"
     if !external {check_adb()}
 
@@ -30,7 +38,7 @@ main :: proc() {
     }
 
     exe := fmt.tprintf("%s/ADBHelper.exe", dir)
-    args := []string{
+    flags := []string{
         "odin", "build", "src", "-resource:app.rc", "-target:windows_amd64",
         fmt.tprintf(`-extra-linker-flags:/MANIFEST:EMBED /MANIFESTDEPENDENCY:"%s"`, COMMON_CONTROLS),
         "-debug" if debug else "-subsystem:windows",
@@ -40,7 +48,10 @@ main :: proc() {
         fmt.tprintf("-out:%s", exe),
     }
 
-    execute(args)
+    args := make([dynamic]string, context.temp_allocator)
+    append(&args, ..flags)
+    execute(args[:])
+    if package_update {publish_update(exe, update.version)}
     if run_after_build {execute([]string{exe})}
 }
 
@@ -89,4 +100,37 @@ check_adb :: proc() {
         fmt.eprintln("Expected Android Platform-Tools 32.0.0")
         os.exit(1)
     }
+}
+
+publish_error :: proc(message: string) {
+    fmt.eprintln(message)
+    os.exit(1)
+}
+
+publish_update :: proc(exe, version: string) {
+    parts := strings.split(version, ".", context.temp_allocator)
+    if len(parts) != 4 {publish_error("UPDATE version must have four numeric components")}
+    for part in parts {
+        if len(part) == 0 || len(part) > 9 {publish_error("Invalid version in UPDATE")}
+        for c in part {if c < '0' || c > '9' {publish_error("Invalid version in UPDATE")}}
+    }
+
+    folder :: "build/update"
+    if os.make_directory_all(folder) != nil {publish_error("Cannot create build/update")}
+    target := folder + "/ADBHelper.exe"
+    if os.copy_file(target, exe) != nil {publish_error("Cannot copy update executable")}
+    bytes, err := os.read_entire_file(target, context.temp_allocator)
+    if err != nil {publish_error("Cannot read update executable")}
+    h: sha2.Context_256
+    digest: [32]byte
+    sha2.init_256(&h)
+    sha2.update(&h, bytes)
+    sha2.final(&h, digest[:])
+    hash := hex.encode(digest[:], context.temp_allocator)
+    release := struct {version, sha256: string}{version, string(hash)}
+    manifest, marshal_err := json.marshal(release, allocator = context.temp_allocator)
+    if marshal_err != nil || os.write_entire_file(folder+"/latest.json", manifest) != nil {
+        publish_error("Cannot write latest.json")
+    }
+    fmt.println("Update files:", target, folder+"/latest.json")
 }

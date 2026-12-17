@@ -47,3 +47,33 @@ Debug 控制台按电脑本地时间（HH:mm:ss.SSS）记录操作。观察 `[ta
 
 `#load` 嵌入这五个文件。首次启动先写入独立暂存目录，再整体重命名为 `%LOCALAPPDATA%\AndroidTestTool\platform-tools-32.0.0-8006631`。启动时逐字节核对，发现不一致会停止调用。修复时先退出程序，重命名该版本目录再重启，保留 Logs 目录。
 
+## 自动更新
+
+版本号和更新地址统一写在项目根目录的 `UPDATE`，格式为 INI：
+
+```ini
+[update]
+version = 0.1.1.2
+base_url = https://updates.example.com/adbhelper
+```
+
+`base_url` 是服务器上存放 `latest.json` 和新版 EXE 的目录地址。留空时，普通构建不会检查更新。配置在构建时嵌入 EXE，改配置后需要重新构建客户端。
+
+### 本地联调
+
+1. 在旧版的 `UPDATE` 中把 `base_url` 设为 `http://127.0.0.1:8000`，运行 `odin run . -- release`，将旧版 EXE 复制到单独的测试目录。
+2. 修改代码并提高 `UPDATE` 中的版本号，保留同一个地址。运行 `odin run . -- publish`。
+3. 把 `build/update` 中的 `ADBHelper.exe` 和 `latest.json` 复制到服务器目录，在该目录运行 `python -m http.server 8000 --bind 127.0.0.1`。
+4. 启动测试目录中的旧版，确认更新并检查重启后的版本号。保留一份原始旧版 EXE，方便重复测试。
+
+此前按带版本号文件名下载的客户端需要先手动换成支持固定文件名的构建。
+
+### 正式发布
+
+在 `UPDATE` 中填好 HTTP 或 HTTPS 地址，发新版时修改 `version`，然后运行：
+
+```powershell
+odin run . -- publish
+```
+
+将 `build/update` 中的 `ADBHelper.exe` 先上传，再上传 `latest.json`。客户端需要先安装配置了相同地址的构建，并能写入安装目录。更新使用 SHA-256 校验文件。HTTP 下清单和文件都以明文传输，校验不能防止两者同时被篡改。
