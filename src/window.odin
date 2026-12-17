@@ -74,6 +74,10 @@ label_colors :: proc(dc: w.HDC, child: w.HWND) -> w.LRESULT {
     if child == video_status || child == log_info || child == hint || child == filter_hint || child == connection {color = 0x6e6056}
     if child == connection && connected {color = 0x51851a}
     if child == icons[0] || child == icons[1] || child == icons[2] || child == icons[3] {color = 0xb46100}
+    if child == update_background || child == update_label {
+        surface = UPDATE_BAR_COLOR
+        color = 0xffffff
+    }
     w.SetTextColor(dc, color)
     w.SetBkColor(dc, surface)
     w.SetDCBrushColor(dc, surface)
@@ -83,7 +87,7 @@ label_colors :: proc(dc: w.HDC, child: w.HWND) -> w.LRESULT {
 // 子控件坐标相对父窗口客户区，销毁父窗口时 Windows 会一并销毁子控件。
 control :: proc(parent: w.HWND, class, label: string, flags: u32,
                 x, y, width, height: i32, face: w.HFONT = nil) -> w.HWND {
-    child := w.CreateWindowExW(0, wide(class), wide(label), w.WS_CHILD | w.WS_VISIBLE | flags,
+    child := w.CreateWindowExW(0, wide(class), wide(label), w.WS_CHILD | w.WS_VISIBLE | w.WS_CLIPSIBLINGS | flags,
                                px(x), px(y), px(width), px(height), parent, nil, nil, nil)
     selected_font := face if face != nil else font
     w.SendMessageW(child, w.WM_SETFONT, w.WPARAM(uintptr(selected_font)), 1)
@@ -160,6 +164,7 @@ create_controls :: proc(hwnd: w.HWND, style: u32) {
     footer := fmt.tprintf("%s v%s · %s\r\nCompiler:%s", APP_NAME, APP_VERSION, "debug" if ODIN_DEBUG else "release", compiler)
     version_label = control(hwnd, "STATIC", footer, w.SS_RIGHT | w.SS_NOPREFIX, 20, 504, 478, 34, small)
     status = control(hwnd, "STATIC", "未连接设备，请连接手机并开启 USB 调试", w.SS_NOPREFIX | w.SS_CENTERIMAGE, 20, STATUS_Y, 480, STATUS_HEIGHT)
+    create_update_bar(hwnd)
     w.DragAcceptFiles(hwnd, true)
     update_controls()
 }
@@ -222,6 +227,10 @@ Draw_Item :: struct {
 
 draw_button :: proc(item: ^Draw_Item) {
     dc, child := item.dc, item.child
+    if child == update_download || child == update_close {
+        draw_update_button(item)
+        return
+    }
     folder := child == image_folder || child == video_folder || child == folder_button
     primary := child == video_button || child == record || child == browse
     fill, ink := w.COLORREF(0xf9eee3), w.COLORREF(0x95531d)

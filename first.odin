@@ -6,7 +6,7 @@ import "core:encoding/hex"
 import "core:encoding/json"
 import "core:os"
 import "core:strings"
-import "update_config"
+import "updater"
 
 // 由链接器声明 SysLink 所需的公共控件版本。
 COMMON_CONTROLS ::
@@ -26,7 +26,7 @@ main :: proc() {
         os.exit(2)
     }
 
-    update := update_config.read()
+    update := updater.read_config()
     if package_update && update.base_url == "" {publish_error("Set base_url in UPDATE before publishing")}
     debug := mode == "debug"
     if !external {check_adb()}

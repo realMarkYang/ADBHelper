@@ -6,8 +6,7 @@ import "core:os"
 import "core:fmt"
 import "core:sync"
 import "core:strings"
-import "../update_config"
-import "core:thread"
+import "../updater"
 
 APP_NAME    :: "ADBHelper"
 APP_VERSION: string
@@ -19,22 +18,24 @@ workers_idle :: proc() -> bool {
 }
 
 main :: proc() {
-    update := update_config.read()
-    // 更新线程可能晚于窗口结束，保留配置直到进程退出。
+    update := updater.read_config()
     APP_VERSION = strings.clone(update.version)
-    update_base_url = strings.clone(update.base_url)
-    if len(os.args) > 1 && os.args[1] == "--apply-update" {
-        if message := apply_update(os.args); message != "" {
+    defer delete(APP_VERSION)
+    base_url := strings.clone(update.base_url)
+    defer delete(base_url)
+
+    if exit_app, message := updater.handle_arguments(os.args, APP_VERSION, base_url); exit_app {
+        if message != "" {
             w.MessageBoxW(nil, wide(message), wide("ADBHelper 更新"), w.MB_ICONERROR)
         }
         return
     }
-    if len(os.args) > 1 && os.args[1] == "--update-cleanup" {cleanup_update(os.args)}
 
     trace("app", "Starting, embedded ADB=%t", embed_adb)
     defer trace("app", "Exited")
     hwnd := create_window()
     if hwnd == nil do return
+    defer updater.free_release(pending_update)
     // 子控件只借用 WM_SETFONT 传入的字体。等窗口销毁后，由创建字体的程序统一释放。
     defer w.DeleteObject(w.HGDIOBJ(font))
     defer w.DeleteObject(w.HGDIOBJ(link_font))
@@ -66,7 +67,9 @@ main :: proc() {
         show_error("无法启动设备检测，请重新启动程序")
     }
 
-    if update_base_url != "" {update_thread = thread.create_and_start(check_update)}
+    if !updater.start_check(APP_VERSION, base_url) {
+        trace("update", "Cannot start update check")
+    }
     w.ShowWindow(hwnd, w.SW_SHOW)
     msg: w.MSG
     for w.GetMessageW(&msg, nil, 0, 0) > 0 {
@@ -115,6 +118,12 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
     case w.WM_DRAWITEM:
         draw_button(cast(^Draw_Item)uintptr(lp))
         return 1
+    case w.WM_SETCURSOR:
+        child := w.HWND(wp)
+        if child == update_download || child == update_close {
+            w.SetCursor(w.LoadCursorW(nil, cstring16(w._IDC_HAND)))
+            return 1
+        }
     case w.WM_PAINT:
         // BeginPaint 取得裁剪到待更新区域的设备上下文（DC）。即使只画背景，
         // 也要配对 EndPaint 完成本次重绘，不能在这里自行释放 DC。
@@ -172,8 +181,8 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
         handle_control(hwnd, w.HWND(uintptr(lp)), wp >> 16)
         return 0
 
-    case w.WM_APP + 1:
-        if !closing && !choosing_apk && task.kind == .Idle && video.phase == .Idle && capture.worker == nil {
+    case updater.CLOSE_MESSAGE:
+        if can_update() {
             w.PostMessageW(hwnd, w.WM_CLOSE, 0, 0)
         }
         return 0
@@ -203,6 +212,10 @@ window_proc :: proc "system" (hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM
 
 handle_control :: proc(hwnd, source: w.HWND, notification: w.WPARAM) {
     switch source {
+    case update_download:
+        if notification == 0 {download_update(hwnd)}
+    case update_close:
+        if notification == 0 {dismiss_update(hwnd)}
     case device_picker:
         if notification != w.CBN_SELCHANGE || task.kind != .Idle {return}
         reset_packages()

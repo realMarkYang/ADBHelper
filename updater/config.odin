@@ -1,4 +1,4 @@
-package update_config
+package updater
 
 import "core:encoding/ini"
 
@@ -7,7 +7,7 @@ Settings :: struct {
 }
 
 // 构建器和客户端读取同一份配置。客户端把它嵌入 EXE。
-read :: proc() -> Settings {
+read_config :: proc() -> Settings {
     sections, err := ini.load_map_from_string(#load("../UPDATE", string), context.temp_allocator)
     if err != nil {return {}}
     values := sections["update"]
