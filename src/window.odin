@@ -10,7 +10,7 @@ video_button, video_folder, video_status, native_quality: w.HWND
 folder_button, package_picker: w.HWND
 
 background :: w.COLORREF(0xf9f7f5)
-font, heading, symbols, small, link_font: w.HFONT
+font, heading, symbols, about_symbol, small, link_font: w.HFONT
 version_label: w.HWND
 icons: [4]w.HWND
 hint, filter_hint, saved_link: w.HWND
@@ -156,6 +156,7 @@ create_controls :: proc(hwnd: w.HWND, style: u32)
 	small = w.CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 134, 0, 0, 5, 0, wide("Microsoft YaHei UI"))
 	heading = w.CreateFontW(-px(18), 0, 0, 0, 600, 0, 0, 0, 134, 0, 0, 5, 0, wide("Microsoft YaHei UI"))
 	symbols = w.CreateFontW(-px(21), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe MDL2 Assets"))
+	about_symbol = w.CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe MDL2 Assets"))
 
 	connection = control(hwnd, "STATIC", "未连接", w.SS_CENTERIMAGE, 56, 36, 92, 32, heading)
 	combo :: w.CBS_DROPDOWNLIST | w.WS_VSCROLL | w.WS_TABSTOP
@@ -193,6 +194,7 @@ create_controls :: proc(hwnd: w.HWND, style: u32)
 	image_folder = action(hwnd, "截图目录", 56, 466, 92)
 	video_folder = action(hwnd, "视频目录", 152, 466, 92)
 	folder_button = action(hwnd, "日志目录", 248, 466, 92)
+	about_button = action(hwnd, "About", 472, 466, 36)
 	compiler :: #config(COMPILER_VERSION, ODIN_VERSION)
 	footer := fmt.tprintf("%s v%s · %s\r\nCompiler:%s", APP_NAME, APP_VERSION, "debug" if ODIN_DEBUG else "release", compiler)
 	version_label = control(hwnd, "STATIC", footer, w.SS_RIGHT | w.SS_NOPREFIX, 20, 504, 478, 34, small)
@@ -294,7 +296,7 @@ draw_button :: proc(item: ^Draw_Item)
 	{
 		fill, ink = 0x9b5521, 0xffffff
 	}
-	if folder
+	if folder || child == about_button
 	{
 		fill = background
 	}
@@ -332,6 +334,11 @@ draw_button :: proc(item: ^Draw_Item)
 	w.SetBkColor(dc, fill)
 	label: [64]u16
 	n := w.GetWindowTextW(child, &label[0], len(label))
+	if child == about_button
+	{
+		w.SelectObject(dc, w.HGDIOBJ(about_symbol))
+		label[0], n = 0xe946, 1 // Segoe MDL2 Assets: Info
+	}
 	// 水平居中、垂直居中、单行绘制。
 	w.DrawTextW(dc, cast(cstring16)rawptr(&label[0]), n, &item.rect, w.DrawTextFormat(0x25))
 	// 鼠标松开后按钮仍有焦点。只在键盘导航时绘制内框，避免留下横线。

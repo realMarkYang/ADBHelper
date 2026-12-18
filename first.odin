@@ -5,6 +5,7 @@ import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import w "core:sys/windows"
 import "core:strings"
 import "updater"
 
@@ -66,10 +67,31 @@ main :: proc()
 
 	exe := fmt.tprintf("%s/ADBHelper.exe", dir)
 
+	stamp: w.SYSTEMTIME
+	GetLocalTime(&stamp)
+	adb, build, api, usb := "External", "External", "External", "External"
+	if !external
+	{
+		_, output, _, err := os.process_exec({command = {"vendor/adb/adb.exe", "version"}}, context.temp_allocator)
+		if err != nil do fail("Cannot run adb version")
+		lines := strings.split_lines(string(output), context.temp_allocator)
+		if len(lines) < 2 do fail("Missing adb version")
+		_, _, adb = strings.partition(strings.trim_space(lines[0]), "version ")
+		_, _, build = strings.partition(strings.trim_space(lines[1]), "Version ")
+		if adb == "" || build == "" do fail("Unexpected adb version output")
+		api = dll_version("vendor/adb/AdbWinApi.dll")
+		usb = dll_version("vendor/adb/AdbWinUsbApi.dll")
+	}
+
 	args := []string {
 		"odin",
 		"build",
 		"src",
+		fmt.tprintf("-define:BUILD_TIME=%04d-%02d-%02d %02d:%02d:%02d", stamp.year, stamp.month, stamp.day, stamp.hour, stamp.minute, stamp.second),
+		fmt.tprintf("-define:ADB_VERSION=%s", adb),
+		fmt.tprintf("-define:ADB_BUILD=%s", build),
+		fmt.tprintf("-define:ADB_API=%s", api),
+		fmt.tprintf("-define:ADB_USB=%s", usb),
 		"-resource:app.rc",
 		"-target:windows_amd64",
 		fmt.tprintf(`-extra-linker-flags:/MANIFEST:EMBED /MANIFESTDEPENDENCY:"%s"`, COMMON_CONTROLS),
@@ -228,7 +250,7 @@ publish_update :: proc(exe, version: string)
 
 	manifest, marshal_err  := json.marshal(release, allocator = context.temp_allocator)
 
-	if err != nil || os.write_entire_file(folder + "/latest.json", manifest) != nil
+	if marshal_err != nil || os.write_entire_file(folder + "/latest.json", manifest) != nil
 	{
 		fail("Cannot write latest.json")
 	}
@@ -240,4 +262,27 @@ fail :: proc(message: string)
 {
 	fmt.eprintln(message)
 	os.exit(1)
+}
+
+foreign import kernel "system:kernel32.lib"
+foreign kernel
+{
+	GetLocalTime :: proc "system" (stamp: ^w.SYSTEMTIME) ---
+}
+
+dll_version :: proc(path: string) -> string
+{
+	absolute, err := os.get_absolute_path(path, context.temp_allocator)
+	if err != nil do return "Unavailable"
+	name := w.utf8_to_wstring(absolute)
+	size := w.GetFileVersionInfoSizeW(name, nil)
+	if size == 0 do return "Unavailable"
+	data := make([]u8, size, context.temp_allocator)
+	if !w.GetFileVersionInfoW(name, 0, size, raw_data(data)) do return "Unavailable"
+	block: rawptr
+	length: u32
+	if !w.VerQueryValueW(raw_data(data), w.utf8_to_wstring("\\"), &block, &length) || length < size_of(w.VS_FIXEDFILEINFO) do return "Unavailable"
+	info := cast(^w.VS_FIXEDFILEINFO)block
+	hi, lo := info.dwFileVersionMS, info.dwFileVersionLS
+	return fmt.tprintf("%d.%d.%d.%d", hi >> 16, hi & 0xffff, lo >> 16, lo & 0xffff)
 }

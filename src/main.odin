@@ -58,6 +58,7 @@ main :: proc()
 	defer w.DeleteObject(w.HGDIOBJ(small))
 	defer w.DeleteObject(w.HGDIOBJ(heading))
 	defer w.DeleteObject(w.HGDIOBJ(symbols))
+	defer w.DeleteObject(w.HGDIOBJ(about_symbol))
 
 	//创建我们程序的工作目录
 	local := os.get_env("LOCALAPPDATA", context.temp_allocator)
@@ -296,6 +297,11 @@ handle_control :: proc(hwnd, source: w.HWND, notification: w.WPARAM)
 {
 	switch source
 	{
+	case about_button:
+		if notification == w.BN_CLICKED
+		{
+			show_about(hwnd)
+		}
 	case update_download:
 		if notification == 0
 		{

@@ -1,1 +1,29 @@
 101 ICON "asset/ADBHelper-christmas.ico"
+
+202 DIALOGEX 0, 0, 170, 107
+STYLE 0x80C808C0
+CAPTION "About ADBHelper"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Windows", -1, 4, 3, 63, 9
+    LTEXT "", 301, 69, 3, 97, 9
+    LTEXT "ADBHelper", -1, 4, 12, 63, 9
+    LTEXT "", 302, 69, 12, 97, 9
+    LTEXT "Odin compiler", -1, 4, 21, 63, 9
+    LTEXT "", 303, 69, 21, 97, 9
+    LTEXT "Built (local time)", -1, 4, 30, 63, 9
+    LTEXT "", 304, 69, 30, 97, 9
+
+    LTEXT "ADB version", -1, 4, 39, 63, 9
+    LTEXT "", 305, 69, 39, 97, 9
+    LTEXT "ADB build", -1, 4, 48, 63, 9
+    LTEXT "", 306, 69, 48, 97, 9
+    LTEXT "AdbWinApi.dll", -1, 4, 57, 63, 9
+    LTEXT "", 307, 69, 57, 97, 9
+    LTEXT "AdbWinUsbApi.dll", -1, 4, 66, 63, 9
+    LTEXT "", 308, 69, 66, 97, 9
+
+    CONTROL "<a>MIT License</a>", 309, "SysLink", 0x10000, 4, 77, 60, 9
+    LTEXT "Contact: realmarkyang@gmail.com", -1, 4, 86, 162, 9
+    LTEXT "", 310, 4, 95, 162, 9, 0x80
+END
