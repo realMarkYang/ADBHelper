@@ -6,6 +6,25 @@ import "core:strconv"
 import "core:strings"
 import w "core:sys/windows"
 
+foreign import icon_shell "system:shell32.lib"
+
+@(default_calling_convention = "system", private)
+foreign icon_shell
+{
+	SHGetFileInfoW :: proc(path: w.LPCWSTR, attributes: u32, info: ^Shell_File_Info, info_size: u32, flags: u32) -> uintptr ---
+	SHUpdateImageW :: proc(path: w.LPCWSTR, icon_index: i32, flags: u32, image_index: i32) ---
+}
+
+@(private)
+Shell_File_Info :: struct
+{
+	icon: w.HICON,
+	index: i32,
+	attributes: u32,
+	display_name: [260]u16,
+	type_name: [80]u16,
+}
+
 // 同一个程序用不同模式启动, 分别完成自主替换以及清理工作
 handle_arguments :: proc(args: []string, current_version, base_url: string) -> (exit_app: bool, message: string)
 {
@@ -31,11 +50,15 @@ start_update :: proc(hwnd: w.HWND, release: Release) -> string
 	if target == ""
 	{return "无法获取当前程序路径"}
 
+	tmp := update_tmp_dir()
+	if tmp == "" || os.make_directory_all(tmp) != nil
+	{return "无法创建更新临时目录"}
+
 	pid := w.GetCurrentProcessId()
-	helper := fmt.tprintf("%s.update-%d.exe", target, pid)
+	helper := fmt.tprintf("%s\\update-%d.exe", tmp, pid)
 	if !w.CopyFileW(wide(target), wide(helper), true)
 	{
-		return "无法创建更新程序，请检查安装目录权限"
+		return "无法创建更新程序，请检查更新临时目录"
 	}
 
 	args := fmt.tprintf("--apply-update \"%s\" %d %d %s %s", target, pid, uintptr(hwnd), release.version, release.sha256)
@@ -61,11 +84,15 @@ apply_update :: proc(args: []string, current_version, base_url: string) -> strin
 	if !pid_ok || !hwnd_ok || hwnd_value == 0
 	{return "更新参数无效"}
 
+	tmp := update_tmp_dir()
+	if tmp == ""
+	{return "无法找到更新临时目录"}
+
 	// Check that the HWND belongs to the original process and that we are its helper.
 	hwnd := w.HWND(uintptr(hwnd_value))
 	window_pid: u32
 	w.GetWindowThreadProcessId(hwnd, &window_pid)
-	if window_pid != pid || executable_path() != fmt.tprintf("%s.update-%d.exe", target, pid)
+	if window_pid != pid || executable_path() != fmt.tprintf("%s\\update-%d.exe", tmp, pid)
 	{
 		return "无法确认待更新窗口"
 	}
@@ -82,8 +109,8 @@ apply_update :: proc(args: []string, current_version, base_url: string) -> strin
 	if len(bytes) == 0
 	{return "下载失败或更新文件校验不通过"}
 
-	staged := fmt.tprintf("%s.update-%d.part", target, pid)
-	backup := fmt.tprintf("%s.update-%d.bak", target, pid)
+	staged := fmt.tprintf("%s\\update-%d.part", tmp, pid)
+	backup := fmt.tprintf("%s\\update-%d.bak", tmp, pid)
 	defer os.remove(staged)
 	if os.write_entire_file(staged, bytes) != nil
 	{
@@ -113,13 +140,14 @@ replace_executable :: proc(target, staged, backup, restart_args: string) -> stri
 		return "无法备份原程序"
 	}
 
-	flags: u32 = w.MOVEFILE_REPLACE_EXISTING | w.MOVEFILE_WRITE_THROUGH
-	if !w.MoveFileExW(wide(staged), wide(target), flags)
+	icon, have_icon := executable_icon_index(target)
+	if !move_update_file(staged, target)
 	{
 		os.remove(backup)
 		return "无法替换原程序，请检查是否还有 ADBHelper 在运行"
 	}
 
+	notify_executable_changed(target, icon, have_icon)
 	if spawn(target, restart_args)
 	{
 		os.remove(backup)
@@ -127,12 +155,68 @@ replace_executable :: proc(target, staged, backup, restart_args: string) -> stri
 	}
 
 	// CreateProcessW failed: restore the old executable before trying to restart it.
-	if !w.MoveFileExW(wide(backup), wide(target), flags)
+	if !move_update_file(backup, target)
 	{
 		return fmt.tprintf("新版启动失败，备份保留在 %s", backup)
 	}
+	os.remove(backup)
+	notify_executable_changed(target, icon, have_icon)
 	spawn(target, restart_args)
 	return "新版启动失败，已恢复旧版"
+}
+
+@(private)
+update_tmp_dir :: proc() -> string
+{
+	local := os.get_env("LOCALAPPDATA", context.temp_allocator)
+	if local == ""
+	{return ""}
+	return fmt.tprintf("%s\\ADBHelper\\tmp", local)
+}
+
+// 跨盘时先完整复制，再在目标盘上替换，避免直接覆盖正在安装的 EXE。
+@(private)
+move_update_file :: proc(source, target: string) -> bool
+{
+	ERROR_NOT_SAME_DEVICE :: 17
+	flags: u32 = w.MOVEFILE_REPLACE_EXISTING | w.MOVEFILE_WRITE_THROUGH
+	if w.MoveFileExW(wide(source), wide(target), flags)
+	{return true}
+	if w.GetLastError() != ERROR_NOT_SAME_DEVICE
+	{return false}
+
+	staged := fmt.tprintf("%s.update-%d.swap", target, w.GetCurrentProcessId())
+	if !w.CopyFileW(wide(source), wide(staged), true)
+	{return false}
+	defer os.remove(staged)
+	return bool(w.MoveFileExW(wide(staged), wide(target), flags))
+}
+
+// 在替换前查找旧图标在系统图像列表里的索引。
+@(private)
+executable_icon_index :: proc(path: string) -> (index: i32, ok: bool)
+{
+	SHGFI_SYSICONINDEX :: 0x4000
+	if i32(w.CoInitializeEx()) < 0
+	{return 0, false}
+	defer w.CoUninitialize()
+
+	info: Shell_File_Info
+	if SHGetFileInfoW(wide(path), 0, &info, size_of(info), SHGFI_SYSICONINDEX) == 0
+	{return 0, false}
+	return info.index, true
+}
+
+@(private)
+notify_executable_changed :: proc(path: string, index: i32, have_index: bool)
+{
+	shell_path := wide(path)
+	if have_index
+	{
+		// ADBHelper.exe 的默认图标是文件内的第一组图标。
+		SHUpdateImageW(shell_path, 0, 0, index)
+	}
+	w.SHChangeNotify(w.SHCNE_UPDATEITEM, w.SHCNF_PATHW | w.SHCNF_FLUSH, rawptr(shell_path), nil)
 }
 
 // The restarted application removes the helper after that process has exited.
@@ -150,10 +234,18 @@ cleanup_update :: proc(args: []string)
 	helper := w.OpenProcess(w.SYNCHRONIZE, false, helper_pid)
 	if helper != nil
 	{
-		w.WaitForSingleObject(helper, 2000)
-		w.CloseHandle(helper)
+		defer w.CloseHandle(helper)
+		if w.WaitForSingleObject(helper, 2000) != w.WAIT_OBJECT_0
+		{return}
 	}
 
+	tmp := update_tmp_dir()
+	if tmp != ""
+	{
+		os.remove(fmt.tprintf("%s\\update-%d.exe", tmp, original_pid))
+	}
+
+	// 兼容从仍在安装目录启动辅助程序的旧版本升级。
 	target := executable_path()
 	if target != ""
 	{

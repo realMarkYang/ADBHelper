@@ -8,7 +8,6 @@ import "core:os"
 import "core:strings"
 import "updater"
 
-// 由链接器声明 SysLink 所需的公共控件版本。
 COMMON_CONTROLS ::
 	"type='win32' name='Microsoft.Windows.Common-Controls' " +
 	"version='6.0.0.0' processorArchitecture='*' " +
@@ -17,35 +16,57 @@ COMMON_CONTROLS ::
 main :: proc()
 {
 	run_after_build := len(os.args) == 1
+
 	mode := "debug"
+	external := false
+
 	if len(os.args) > 1
-	{mode = os.args[1]}
-	package_update := mode == "publish"
-	if package_update
-	{mode = "release"}
-	external := len(os.args) == 3 && os.args[2] == "external"
-	if (package_update && len(os.args) != 2) || (mode != "debug" && mode != "release") || len(os.args) > 2 && !external
 	{
-		fmt.eprintln("Usage: odin run . -- [debug|release] [external], or odin run . -- publish")
+		mode = os.args[1]
+	}
+
+	if len(os.args) > 2
+	{
+		external = os.args[2] == "external"
+	}
+
+	publish := mode == "publish"
+
+	if publish
+	{
+		mode = "release"
+	}
+
+	if (mode != "debug" && mode != "release") || (len(os.args) > 2 && (!external || publish)) || len(os.args) > 3
+	{
+		fmt.eprintln("Usage: odin run . -- [debug|release] [external]")
+		fmt.eprintln("       odin run . -- publish")
 		os.exit(2)
 	}
 
 	update := updater.read_config()
-	if package_update && update.base_url == ""
-	{publish_error("Set base_url in UPDATE before publishing")}
-	debug := mode == "debug"
-	if !external
-	{check_adb()}
 
+	if publish && update.base_url == ""
+	{
+		fail("Set base_url in UPDATE before publishing")
+	}
+
+	if !external
+	{
+		check_adb()
+	}
+
+	debug := mode == "debug"
 	dir := fmt.tprintf("build/%s%s", mode, "-external" if external else "")
+
 	if err := os.make_directory_all(dir); err != nil
 	{
-		fmt.eprintln("Cannot create", dir, err)
-		os.exit(1)
+		fail(fmt.tprintf("Cannot create %s: %v", dir, err))
 	}
 
 	exe := fmt.tprintf("%s/ADBHelper.exe", dir)
-	flags := []string {
+
+	args := []string {
 		"odin",
 		"build",
 		"src",
@@ -59,118 +80,164 @@ main :: proc()
 		fmt.tprintf("-out:%s", exe),
 	}
 
-	args := make([dynamic]string, context.temp_allocator)
-	append(&args, ..flags)
-	execute(args[:])
-	if package_update
-	{publish_update(exe, update.version)}
+	execute(args)
+
+	if publish
+	{
+		publish_update(exe, update.version)
+	}
+
 	if run_after_build
-	{execute([]string{exe})}
+	{
+		execute([]string{exe})
+	}
 }
 
 execute :: proc(args: []string)
 {
 	fmt.println(strings.join(args, " ", context.temp_allocator))
-	// 参数逐项传递给编译器，沿用构建器的标准输出和错误流。等待结束后把退出码交还终端。
+
 	child, err := os.process_start({command = args, stdout = os.stdout, stderr = os.stderr})
+
 	if err != nil
 	{
-		fmt.eprintln("Cannot launch", args[0], err)
-		os.exit(1)
+		fail(fmt.tprintf("Cannot launch %s: %v", args[0], err))
 	}
+
 	state, wait_err := os.process_wait(child)
+
 	if wait_err != nil
 	{
-		fmt.eprintln("Cannot wait for", args[0], wait_err)
-		os.exit(1)
+		fail(fmt.tprintf("Cannot wait for %s: %v", args[0], wait_err))
 	}
+
 	if state.exit_code != 0
-	{os.exit(state.exit_code)}
+	{
+		os.exit(state.exit_code)
+	}
 }
 
 compiler_version :: proc() -> string
 {
-	// ODIN_VERSION 只有年月，取完整版本以区分同月的 nightly 构建。
-	result, output, _, probe_err := os.process_exec({command = {"odin", "version"}}, context.temp_allocator)
-	if probe_err == nil && result.exit_code == 0
+	_, output, _, err := os.process_exec({command = {"odin", "version"}}, context.temp_allocator)
+
+	if err == nil
 	{
 		_, _, version := strings.partition(strings.trim_space(string(output)), " version ")
+
 		if version != ""
-		{return version}
+		{
+			return version
+		}
 	}
+
 	return ODIN_VERSION
 }
 
-// 与 src/tools.odin 中的版本化缓存目录保持一致。
 check_adb :: proc()
 {
 	files :: [?]string{"adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt", "source.properties"}
+
 	for name in files
 	{
 		path := fmt.tprintf("vendor/adb/%s", name)
+
 		if !os.is_file(path)
 		{
-			fmt.eprintln("Missing", path, "- see README.md or use external")
-			os.exit(1)
+			fail(fmt.tprintf("Missing %s - see README.md or use external", path))
 		}
 	}
+
 	data, err := os.read_entire_file("vendor/adb/source.properties", context.temp_allocator)
-	valid := false
+
+	if err != nil
+	{
+		fail("Cannot read vendor/adb/source.properties")
+	}
+
 	for line in strings.split_lines(string(data), context.temp_allocator)
 	{
 		if strings.trim_space(line) == "Pkg.Revision=32.0.0"
-		{valid = true}
+		{
+			return
+		}
 	}
-	if err != nil || !valid
-	{
-		fmt.eprintln("Expected Android Platform-Tools 32.0.0")
-		os.exit(1)
-	}
-}
 
-publish_error :: proc(message: string)
-{
-	fmt.eprintln(message)
-	os.exit(1)
+	fail("Expected Android Platform-Tools 32.0.0")
 }
 
 publish_update :: proc(exe, version: string)
 {
 	parts := strings.split(version, ".", context.temp_allocator)
+
 	if len(parts) != 4
-	{publish_error("UPDATE version must have four numeric components")}
+	{
+		fail("UPDATE version must have four numeric components")
+	}
+
 	for part in parts
 	{
 		if len(part) == 0 || len(part) > 9
-		{publish_error("Invalid version in UPDATE")}
+		{
+			fail("Invalid version in UPDATE")
+		}
+
 		for c in part
-		{if c < '0' || c > '9'
-			{publish_error("Invalid version in UPDATE")}}
+		{
+			if c < '0' || c > '9'
+			{
+				fail("Invalid version in UPDATE")
+			}
+		}
 	}
 
 	folder :: "build/update"
-	if os.make_directory_all(folder) != nil
-	{publish_error("Cannot create build/update")}
 	target := folder + "/ADBHelper.exe"
+
+	if os.make_directory_all(folder) != nil
+	{
+		fail("Cannot create build/update")
+	}
+
 	if os.copy_file(target, exe) != nil
-	{publish_error("Cannot copy update executable")}
-	bytes, err := os.read_entire_file(target, context.temp_allocator)
+	{
+		fail("Cannot copy update executable")
+	}
+
+	data, err := os.read_entire_file(target, context.temp_allocator)
+
 	if err != nil
-	{publish_error("Cannot read update executable")}
+	{
+		fail("Cannot read update executable")
+	}
+
 	h: sha2.Context_256
 	digest: [32]byte
+
 	sha2.init_256(&h)
-	sha2.update(&h, bytes)
+	sha2.update(&h, data)
 	sha2.final(&h, digest[:])
+
 	hash := hex.encode(digest[:], context.temp_allocator)
+
 	release := struct
 	{
-		version, sha256: string,
+		version: string,
+		sha256:  string,
 	}{version, string(hash)}
-	manifest, marshal_err := json.marshal(release, allocator = context.temp_allocator)
-	if marshal_err != nil || os.write_entire_file(folder + "/latest.json", manifest) != nil
+
+	manifest, marshal_err  := json.marshal(release, allocator = context.temp_allocator)
+
+	if err != nil || os.write_entire_file(folder + "/latest.json", manifest) != nil
 	{
-		publish_error("Cannot write latest.json")
+		fail("Cannot write latest.json")
 	}
+
 	fmt.println("Update files:", target, folder + "/latest.json")
+}
+
+fail :: proc(message: string)
+{
+	fmt.eprintln(message)
+	os.exit(1)
 }
