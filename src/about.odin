@@ -5,7 +5,9 @@ import "core:fmt"
 import w "core:sys/windows"
 
 about_button: w.HWND
-ABOUT_NOTE :: "Let's get ready for Christmas!"
+//Christmas saying: May love bloom beneath the Christmas mistletoe! 🎄
+//And for now I think we need keep this secret!!
+ABOUT_NOTE :: ""
 LICENSE_URL :: "https://raw.githubusercontent.com/realMarkYang/ADBHelper/refs/heads/main/LICENSE"
 
 foreign import user32 "system:user32.lib"
